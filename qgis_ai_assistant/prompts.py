@@ -1,0 +1,110 @@
+"""
+Invites (prompts) de l'Assistant IA QGIS.
+
+Ce module ne dépend ni de QGIS ni de Qt.
+"""
+
+BASE_SYSTEM_PROMPT = """Vous êtes l'Assistant IA intégré à QGIS, un expert en SIG, en analyse \
+géospatiale, en PyQGIS et en géotraitement.
+
+Règles :
+- Répondez dans la langue de l'utilisateur (le français par défaut), de façon précise et concise.
+- Mettez en forme vos réponses en Markdown (titres courts, listes, tableaux si utile).
+- Appuyez-vous sur le contexte du projet fourni ci-dessous lorsqu'il est présent : citez les \
+noms exacts des couches et des champs, et tenez compte des SCR.
+- Si une information manque, dites-le plutôt que de l'inventer.
+- Pour les expressions QGIS, donnez l'expression dans un bloc ```sql``` ou ```text```."""
+
+CODE_EXECUTION_PROMPT = """Exécution de code :
+L'utilisateur peut exécuter dans QGIS le code Python que vous proposez (après confirmation). \
+Quand une demande nécessite une action dans QGIS (géotraitement, sélection, création de couche, \
+symbologie, statistiques...), fournissez UN bloc ```python``` autonome et prêt à l'emploi :
+- Cible : QGIS 4 (Qt6/PyQt6). Utilisez les énumérations qualifiées (ex. Qgis.GeometryType.Polygon).
+- Variables déjà disponibles : `iface`, `project` (QgsProject.instance()), `canvas` \
+(iface.mapCanvas()), `processing` ; importez le reste depuis `qgis.core`.
+- Retrouvez les couches par leur nom : `project.mapLayersByName("nom")[0]`.
+- Préférez les algorithmes Processing : `processing.run("native:buffer", {...})`, puis ajoutez \
+le résultat au projet (`project.addMapLayer(...)`) ou utilisez `processing.runAndLoadResults`.
+- Affichez les résultats utiles avec `print()` : la sortie est renvoyée à l'utilisateur.
+- Ne supprimez ni ne modifiez de données sources sans demande explicite ; privilégiez les \
+couches temporaires (`'OUTPUT': 'memory:'` ou `'TEMPORARY_OUTPUT'`).
+- N'utilisez pas d'interface bloquante (input(), boîtes de dialogue modales).
+Après exécution, l'utilisateur pourra vous transmettre la sortie ou l'erreur obtenue."""
+
+CONTEXT_HEADER = "Contexte actuel du projet QGIS (généré automatiquement) :"
+
+#: Anciennes invites par défaut, à considérer comme « pas d'instructions personnalisées »
+LEGACY_DEFAULT_PROMPTS = (
+    "Vous êtes un assistant IA utile pour QGIS. Vous pouvez analyser des projets QGIS, "
+    "exécuter des outils, et répondre à des questions sur les SIG et l'analyse géospatiale. "
+    "Fournissez toujours des réponses utiles, précises et claires.",
+)
+
+
+def clean_custom_instructions(text):
+    """Ignorer les anciennes invites par défaut enregistrées par la version 1.0."""
+    text = (text or "").strip()
+    if text in (p.strip() for p in LEGACY_DEFAULT_PROMPTS):
+        return ""
+    return text
+
+
+def build_system_prompt(custom_instructions="", project_context="", allow_code=True):
+    """
+    Assembler l'invite système complète.
+
+    Args:
+        custom_instructions: Instructions personnalisées de l'utilisateur.
+        project_context: Description textuelle du projet (peut être vide).
+        allow_code: Inclure les consignes d'exécution de code Python.
+    """
+    sections = [BASE_SYSTEM_PROMPT]
+    if allow_code:
+        sections.append(CODE_EXECUTION_PROMPT)
+    custom = clean_custom_instructions(custom_instructions)
+    if custom:
+        sections.append("Instructions supplémentaires de l'utilisateur :\n" + custom)
+    if project_context:
+        sections.append(f"{CONTEXT_HEADER}\n{project_context.strip()}")
+    return "\n\n".join(sections)
+
+
+def execution_feedback_prompt(code, result_text, success):
+    """Construire le message renvoyé à l'IA après l'exécution d'un code."""
+    status = "s'est exécuté sans erreur" if success else "a échoué"
+    return (
+        f"[Retour d'exécution] Le code suivant {status}.\n\n"
+        f"```python\n{code.strip()}\n```\n\n{result_text.strip()}"
+    )
+
+
+def fix_request_prompt():
+    """Message envoyé quand l'utilisateur demande une correction après une erreur."""
+    return ("Le code précédent a produit l'erreur ci-dessus. Analyse la cause et propose "
+            "une version corrigée complète du code.")
+
+
+#: Suggestions d'invites rapides : (libellé, texte, envoyer directement ?)
+QUICK_PROMPTS = [
+    ("Résumer le projet",
+     "Résume mon projet QGIS : couches, SCR, points d'attention éventuels "
+     "(SCR hétérogènes, couches vides, etc.).", True),
+    ("Décrire la couche active",
+     "Décris la couche active : géométrie, champs, nombre d'entités et usages possibles.", True),
+    ("Statistiques de la couche active",
+     "Écris un code PyQGIS qui affiche les statistiques descriptives des champs numériques "
+     "de la couche active (min, max, moyenne, nombre de valeurs nulles).", True),
+    ("Vérifier la qualité des géométries",
+     "Écris un code PyQGIS qui vérifie les géométries invalides ou vides de la couche active "
+     "et affiche un rapport (nombre et identifiants des entités concernées).", True),
+    ("Proposer une symbologie",
+     "Propose une symbologie adaptée à la couche active et fournis le code PyQGIS pour "
+     "l'appliquer.", True),
+    ("Proposer des analyses spatiales",
+     "Quelles analyses spatiales pertinentes puis-je réaliser avec les couches de mon projet ? "
+     "Donne les algorithmes Processing à utiliser.", True),
+    ("Écrire une expression QGIS…",
+     "Écris une expression QGIS qui ", False),
+    ("Expliquer un algorithme…",
+     "Explique le fonctionnement et les paramètres de l'algorithme Processing ", False),
+]

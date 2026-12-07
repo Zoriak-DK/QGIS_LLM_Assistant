@@ -6,29 +6,16 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 
 ## 🌟 Fonctionnalités
 
-- **💬 Interface de chat en français**: Interagissez avec l'IA via une interface conviviale entièrement traduite en français
-- **📊 Analyse du projet**: Analyse automatique de votre projet QGIS (couches, SCR, étendue, etc.)
-- **🔧 Exécution d'outils**: Exécutez des outils et algorithmes de traitement QGIS via des commandes IA
-- **⚙️ Configuration des paramètres**: Configurez l'URL de l'API, la clé API et le modèle dans les paramètres
-- **🌐 Multi-fournisseurs**: Support de plusieurs fournisseurs d'IA (OpenAI, Mistral AI, Anthropic, Google)
-- **💾 Gestion de l'historique**: Conservation de l'historique des conversations
-- **📑 Conversations multiples**: Créez et gérez plusieurs conversations simultanément avec des onglets
-- **💾 Sauvegarde automatique**: Les conversations sont automatiquement sauvegardées et restaurées
-
-## 📋 Fonctionnalités avancées
-
-### Gestion des conversations
-- **Onglets multiples**: Basculer facilement entre plusieurs conversations
-- **Historique persistant**: Les conversations sont sauvegardées entre les sessions
-- **Renommer les conversations**: Personnalisez les titres des conversations
-- **Exporter/Importer**: Partagez vos conversations en les exportant/important
-- **Effacer les conversations**: Supprimez les conversations individuelles ou effacez toutes les conversations
-
-### Interface utilisateur
-- **Message de bienvenue**: Guide l'utilisateur lors de la première utilisation
-- **Messages formatés**: Affichage clair des messages utilisateur et IA
-- **Horodatages**: Chaque message est horodaté
-- **Boutons d'action rapides**: Analyser le projet, voir les outils disponibles, créer de nouvelles conversations
+- **💬 Chat avec mémoire** : l'IA garde le fil de la conversation (historique transmis, longueur réglable)
+- **🗺️ Contexte du projet automatique** : SCR, couches, géométries, champs, couche active, sélection, emprise et échelle de la carte sont joints à chaque requête (désactivable)
+- **▶️ Exécution du code PyQGIS proposé** : un bouton « Exécuter le code » sous chaque bloc Python, avec confirmation, code modifiable et alerte sur les opérations sensibles ; la sortie (ou l'erreur) revient dans la conversation et l'IA peut corriger son code
+- **⚡ Réponses en streaming** avec bouton **Arrêter**
+- **📌 Panneau ancrable** dans QGIS (ou fenêtre séparée), raccourci **Ctrl+Alt+A**
+- **💡 Suggestions** : demandes prêtes à l'emploi (résumer le projet, vérifier les géométries, proposer une symbologie, écrire une expression...)
+- **🌐 Multi-fournisseurs** : OpenAI, Mistral AI, Anthropic (Claude), Google (Gemini), OpenRouter, **Ollama** et **LM Studio** (modèles locaux), ou tout service compatible OpenAI
+- **📑 Conversations multiples** en onglets, titres automatiques, sauvegarde automatique, export Markdown/JSON et import
+- **🔧 Outils de traitement** : recherche dans les algorithmes disponibles avec leurs identifiants (`native:buffer`...)
+- **🇫🇷 Interface en français**
 
 ## 📥 Installation
 
@@ -52,7 +39,7 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 
 ### Télécharger le ZIP depuis GitHub Actions
 
-À chaque push ou pull request, GitHub Actions construit le ZIP installable du plugin. Pour le récupérer :
+À chaque push ou pull request, GitHub Actions exécute les tests puis construit le ZIP installable du plugin. Pour le récupérer :
 
 1. Ouvrez l'onglet **Actions** du dépôt et sélectionnez la dernière exécution réussie de **Build QGIS plugin ZIP**
 2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>`
@@ -62,135 +49,156 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 
 ### Ouvrir l'Assistant IA
 
-1. Après l'installation, démarrez QGIS
-2. Recherchez le menu **Assistant IA** dans la barre de menus
-3. Cliquez sur **Ouvrir l'Assistant IA** pour lancer l'interface de chat
+- Menu **Assistant IA > Ouvrir l'Assistant IA**, bouton de la barre d'outils ou raccourci **Ctrl+Alt+A** (modifiable dans *Préférences > Raccourcis clavier*).
+- Par défaut, l'assistant s'ouvre dans un **panneau ancré** à droite de la carte ; vous pouvez choisir une fenêtre séparée dans les paramètres (onglet *Interface*).
 
-### Configurer les paramètres de l'API
+### Configurer le fournisseur d'IA
 
-Avant d'utiliser l'assistant IA, vous devez configurer vos paramètres API :
+1. Cliquez sur **⚙ Paramètres** (dans l'assistant ou le menu **Assistant IA**)
+2. Onglet **Connexion** :
+   - **Fournisseur** : remplit automatiquement l'URL de l'API
+   - **Clé API** : non nécessaire pour Ollama et LM Studio
+   - **Modèle** : choisissez dans la liste ou saisissez n'importe quel identifiant ; **Récupérer la liste** interroge le fournisseur pour lister ses modèles
+3. Cliquez sur **Tester la connexion** (les paramètres saisis sont testés sans être enregistrés)
+4. Cliquez sur **Enregistrer**
 
-1. Cliquez sur **Paramètres de l'Assistant IA** dans le menu Assistant IA
-2. Entrez les informations suivantes :
-   - **URL de l'API**: L'URL de base du point de terminaison de votre fournisseur d'IA (ex. : `https://api.openai.com/v1` pour OpenAI)
-   - **Clé API**: Votre clé API du fournisseur
-   - **Modèle**: Sélectionnez le modèle que vous souhaitez utiliser
-3. Optionnellement, configurez les paramètres avancés :
-   - **Température**: Contrôle l'aléatoire dans les réponses (0.0 à 2.0)
-   - **Tokens maximum**: Nombre maximum de tokens dans la réponse
-   - **Invite système**: Invite système personnalisée pour guider le comportement de l'IA
-4. Cliquez sur **Tester la connexion** pour vérifier vos paramètres
-5. Cliquez sur **Sauvegarder les paramètres** pour enregistrer votre configuration
+### Discuter avec l'IA
 
-### Utiliser l'Assistant IA
+- **Entrée** envoie le message, **Maj+Entrée** insère un saut de ligne, **↑** (champ vide) rappelle le dernier message.
+- La réponse s'affiche au fil de l'eau ; le bouton **Arrêter** l'interrompt (le début de la réponse est conservé).
+- **↻ Régénérer** remplace la dernière réponse par une nouvelle.
+- La case **Contexte du projet** joint la description de votre projet à chaque requête : l'IA connaît alors vos couches et vos champs.
+- Clic droit sur un message : copier le message ou la sélection.
 
-1. **Tapez votre question ou demande** dans le champ de saisie en bas
-2. **Appuyez sur Entrée ou cliquez sur Envoyer** pour envoyer votre message
-3. L'IA répondra avec :
-   - Des réponses à vos questions
-   - Une analyse de votre projet
-   - L'exécution d'outils QGIS lorsque demandé
+### Exécuter le code proposé par l'IA
+
+Demandez une action, par exemple : *« Crée un tampon de 100 m autour de la couche routes »*.
+
+1. L'IA répond avec un bloc de code Python (PyQGIS / Processing).
+2. Cliquez sur **▶ Exécuter le code** sous le bloc.
+3. Une fenêtre affiche le code (modifiable) et signale les opérations sensibles (suppression de fichiers ou d'entités, commandes système, accès réseau...). Cliquez sur **Exécuter**.
+4. La sortie (`print`) ou l'erreur apparaît dans la conversation. En cas d'erreur, **Demander une correction à l'IA** lui renvoie l'erreur.
+
+Le code dispose des variables `iface`, `project`, `canvas`, `processing` et des classes de `qgis.core`.
 
 ### Gérer les conversations
 
-- **Nouvelle conversation**: Cliquez sur le bouton "Nouvelle conversation" ou utilisez le menu contextuel
-- **Changer de conversation**: Cliquez sur l'onglet de la conversation souhaitée
-- **Renommer une conversation**: Faites un clic droit sur l'onglet et sélectionnez "Renommer la conversation"
-- **Exporter une conversation**: Faites un clic droit sur l'onglet et sélectionnez "Exporter la conversation"
-- **Fermer une conversation**: Faites un clic droit sur l'onglet et sélectionnez "Fermer la conversation", ou cliquez sur la croix de l'onglet
-- **Effacer une conversation**: Utilisez le bouton "Effacer" pour vider la conversation actuelle
+- **＋ Nouvelle conversation** : crée un onglet ; le titre est déduit de votre premier message
+- **Renommer** : double-clic ou clic droit sur l'onglet
+- **Exporter** (Markdown ou JSON) : clic droit sur l'onglet ou menu **⋯**
+- **Importer** une conversation JSON, **Effacer** la conversation, **Supprimer toutes les conversations** : menu **⋯**
+- **Fermer** : croix de l'onglet
 
-### Commandes disponibles
+### Boutons de la barre d'actions
 
-Vous pouvez demander à l'IA d'effectuer diverses tâches :
-
-- **Analyse du projet**: "Analyse mon projet", "Dis-moi quelles sont mes couches", "Quel est le SCR de mon projet ?"
-- **Exécution d'outils**: "Crée un tampon de 100m", "Découpe la couche A avec la couche B", "Calcule les statistiques"
-- **Questions générales**: "Comment faire X dans QGIS ?", "Quelle est la différence entre Y et Z ?"
-
-### Utiliser les boutons
-
-- **Nouvelle conversation**: Crée une nouvelle conversation vierge
-- **Analyser le projet**: Analyse automatiquement le projet QGIS actuel
-- **Outils disponibles**: Affiche une liste des outils de traitement QGIS disponibles
-- **Effacer**: Efface l'historique de la conversation actuelle
-- **Envoyer**: Envoyez votre message à l'IA
+| Bouton | Action |
+|--------|--------|
+| ＋ | Nouvelle conversation |
+| Analyser le projet | Résumé local du projet (couches, types, SCR, étendue), sans appel à l'IA |
+| Outils disponibles | Recherche d'algorithmes de traitement par nom ou identifiant |
+| Suggestions | Demandes prêtes à l'emploi |
+| ↻ | Régénérer la dernière réponse |
+| ⋯ | Export, import, renommage, effacement |
+| ⚙ | Paramètres |
 
 ## 🤖 Fournisseurs d'IA supportés
 
-Le plugin supporte plusieurs fournisseurs d'IA :
+| Fournisseur | URL de l'API | Clé API |
+|-------------|--------------|---------|
+| OpenAI | `https://api.openai.com/v1` | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Mistral AI | `https://api.mistral.ai/v1` | [console.mistral.ai](https://console.mistral.ai/) |
+| Anthropic (Claude) | `https://api.anthropic.com/v1` | [console.anthropic.com](https://console.anthropic.com/) |
+| Google (Gemini) | `https://generativelanguage.googleapis.com/v1beta` | [aistudio.google.com](https://aistudio.google.com/apikey) |
+| OpenRouter | `https://openrouter.ai/api/v1` | [openrouter.ai](https://openrouter.ai/keys) |
+| Ollama (local) | `http://localhost:11434/v1` | aucune |
+| LM Studio (local) | `http://localhost:1234/v1` | aucune |
+| Personnalisé | toute API compatible OpenAI (`/chat/completions`) | facultative |
 
-### OpenAI
-- **URL de l'API**: `https://api.openai.com/v1`
-- **Modèles**: GPT-4, GPT-3.5 Turbo
-- **Clé API**: Obtenez-la depuis le [Tableau de bord OpenAI](https://platform.openai.com/account/api-keys)
+Le bouton **Récupérer la liste** affiche les modèles réellement disponibles avec votre clé. Les paramètres non pris en charge par un modèle (par exemple la température pour certains modèles de raisonnement) sont automatiquement retirés de la requête.
 
-### Mistral AI
-- **URL de l'API**: `https://api.mistral.ai/v1`
-- **Modèles**: Mistral Large, Mistral Small
-- **Clé API**: Obtenez-la depuis le [Tableau de bord Mistral AI](https://console.mistral.ai/)
-
-### Anthropic (Claude)
-- **URL de l'API**: `https://api.anthropic.com/v1`
-- **Modèles**: Claude 3 Sonnet, Claude 3 Haiku
-- **Clé API**: Obtenez-la depuis le [Tableau de bord Anthropic](https://console.anthropic.com/)
-
-### Google (Gemini)
-- **URL de l'API**: `https://generativelanguage.googleapis.com/v1`
-- **Modèles**: Gemini 1.5 Pro
-- **Clé API**: Obtenez-la depuis la [Console Cloud Google](https://console.cloud.google.com/)
-
-### Points de terminaison personnalisés
-Vous pouvez également utiliser des points de terminaison personnalisés qui implémentent le format d'API compatible avec OpenAI.
+**Modèles locaux** : avec [Ollama](https://ollama.com), lancez `ollama serve` puis `ollama pull qwen2.5` (par exemple) ; vos données ne quittent pas votre poste.
 
 ## ⚙️ Options de configuration
 
-Les options de configuration suivantes sont disponibles dans les paramètres :
-
-| Option | Description | Valeur par défaut |
-|--------|-------------|-----------------|
-| URL de l'API | URL de base pour le point de terminaison de l'API | `https://api.openai.com/v1` |
-| Clé API | Votre clé API pour l'authentification | (vide) |
-| Modèle | Le modèle IA à utiliser | `gpt-3.5-turbo` |
-| Température | Contrôle l'aléatoire (0.0-2.0) | 0.7 |
-| Tokens maximum | Nombre maximum de tokens dans la réponse | 4096 |
-| Invite système | Invite système personnalisée | Invite par défaut |
+| Onglet | Option | Description | Défaut |
+|--------|--------|-------------|--------|
+| Connexion | Fournisseur, URL, clé API, modèle | Accès au modèle | OpenAI, `gpt-5-mini` |
+| Génération | Température | Créativité des réponses (0 à 2) | 0.7 |
+| Génération | Tokens maximum | Longueur maximale d'une réponse | 4096 |
+| Génération | Délai d'attente | Durée maximale d'une requête | 120 s |
+| Génération | Nouvelles tentatives | En cas d'erreur temporaire (surcharge, débit, réseau) | 2 |
+| Génération | Messages d'historique | Messages récents transmis à l'IA (0 = tous) | 20 |
+| Génération | Streaming | Affichage des réponses au fil de l'eau | activé |
+| Contexte et code | Contexte du projet | Joindre la description du projet | activé |
+| Contexte et code | Liste des champs | Inclure les champs des couches vectorielles | activé |
+| Contexte et code | Entités d'exemple | Lignes de la couche active envoyées à l'IA | 0 |
+| Contexte et code | Couches décrites | Nombre maximal de couches décrites | 50 |
+| Contexte et code | Exécution de code | Bouton « Exécuter » sous les blocs Python | activé |
+| Contexte et code | Confirmation | Afficher le code et demander confirmation | activé |
+| Instructions | Instructions personnalisées | Ajoutées à l'invite système (aperçu disponible) | (vide) |
+| Interface | Affichage | Panneau ancré ou fenêtre séparée | panneau |
 
 ## 📋 Stockage et sécurité
 
 ### Stockage des conversations
-- Les conversations sont automatiquement sauvegardées dans un fichier JSON
-- Par défaut, elles sont stockées dans :
-  - `~/.qgis_ai_assistant/conversations/` (Linux/macOS)
-  - `%USERPROFILE%\.qgis_ai_assistant\conversations\` (Windows)
-- Vous pouvez exporter manuellement des conversations vers des fichiers individuels
+- Les conversations sont sauvegardées automatiquement dans `~/.qgis_ai_assistant/conversations/conversations.json` (`%USERPROFILE%\.qgis_ai_assistant\conversations\` sous Windows), avec une copie de secours utilisée si le fichier principal est endommagé.
+- Les conversations de la version 1.0 sont reprises automatiquement.
 
 ### Sécurité
-- **Clés API**: Les clés API sont stockées localement dans les paramètres QGIS. Soyez prudent et ne partagez pas vos fichiers de configuration QGIS.
-- **Données**: Vos invites et les réponses de l'IA sont envoyées au fournisseur d'IA. N'incluez pas de données sensibles dans vos invites.
-- **Réseau**: Toute la communication se fait par HTTPS (en supposant que vous utilisez des URL d'API HTTPS).
+- **Clés API** : stockées localement dans les paramètres Qt de l'utilisateur. Ne partagez pas ces fichiers de configuration.
+- **Données envoyées** : vos messages, l'historique récent et, si l'option est active, la description du projet (noms de couches et de champs, SCR, emprise) sont envoyés au fournisseur. Les valeurs attributaires ne sont envoyées que si vous activez les *entités d'exemple*. Utilisez un modèle local (Ollama, LM Studio) pour les données sensibles.
+- **Exécution de code** : le code s'exécute dans QGIS avec vos droits. Gardez la confirmation activée et relisez le code ; travaillez de préférence sur des copies ou des couches temporaires.
+- **Réseau** : utilisez des URL HTTPS pour les fournisseurs distants.
 
 ## 🛠️ Exigences
 
 - **QGIS**: Version 4.2 ou supérieure (testé avec QGIS 4.2)
 - **Python**: 3.9 ou supérieur (inclus avec QGIS)
 - **requests**: Bibliothèque Python pour les requêtes HTTP (généralement incluse avec QGIS)
-- **Connexion Internet**: Requise pour communiquer avec les API d'IA
+- **Connexion Internet** : requise pour les fournisseurs distants (pas pour Ollama / LM Studio)
+
+## 🧪 Développement et tests
+
+Les tests s'exécutent sans QGIS grâce à un module `qgis` factice basé sur PyQt6 :
+
+```bash
+pip install requests pytest PyQt6
+QT_QPA_PLATFORM=offscreen python -m pytest
+```
+
+Ils couvrent le client multi-fournisseurs (requêtes, streaming, erreurs, nouvelles tentatives), les conversations, l'analyseur de projet, l'exécution de code et l'interface (widgets instanciés hors écran). GitHub Actions les exécute avant de construire le ZIP.
+
+Structure du plugin :
+
+| Module | Rôle |
+|--------|------|
+| `llm_client.py` | Client HTTP multi-fournisseurs (sans dépendance QGIS) |
+| `prompts.py` | Invite système et suggestions |
+| `code_runner.py` | Extraction, analyse et exécution des blocs de code |
+| `config.py` | Paramètres typés et valeurs par défaut |
+| `project_analyzer.py` | Analyse du projet et contexte transmis à l'IA |
+| `conversation_manager.py` | Conversations, persistance, export/import |
+| `main_dialog.py` | Interface de chat (panneau ou fenêtre) |
+| `settings_dialog.py` | Dialogue des paramètres |
+| `qgis_ai_assistant.py` | Intégration dans QGIS (menus, barre d'outils, panneau) |
 
 ## 🐛 Dépannage
 
+Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des messages**, onglet **Assistant IA**.
+
 ### Problèmes de connexion
 
-1. **Clé API invalide**: Vérifiez que votre clé API est correcte
-2. **URL de l'API incorrecte**: Vérifiez l'URL de l'API pour votre fournisseur
-3. **Problèmes réseau**: Assurez-vous d'avoir une connexion Internet active
-4. **Pare-feu/Proxy**: Si vous êtes derrière un proxy, configurez les paramètres du proxy de votre système
+1. **Clé API invalide (HTTP 401)** : vérifiez la clé et le fournisseur sélectionné
+2. **Modèle ou URL introuvable (HTTP 404)** : utilisez **Récupérer la liste** pour choisir un modèle existant
+3. **Limite de débit (HTTP 429)** : le plugin réessaie automatiquement ; augmentez le nombre de tentatives ou patientez
+4. **Ollama / LM Studio injoignable** : vérifiez que le serveur local est lancé et que le modèle est téléchargé
+5. **Pare-feu/Proxy** : configurez le proxy de votre système
 
 ### Problèmes de performance
 
-1. **Réponses lentes**: Essayez de réduire le paramètre Tokens maximum
-2. **Erreurs de délai d'attente**: Augmentez le délai d'attente dans les paramètres ou essayez avec une requête plus petite
-3. **Limitation du débit**: Si vous obtenez des erreurs de limitation du débit, attendez et réessayez
+1. **Réponses lentes** : activez le streaming, réduisez les *tokens maximum* ou le nombre de *messages d'historique*
+2. **Délai dépassé** : augmentez le délai d'attente dans l'onglet *Génération*
+3. **Projet volumineux** : réduisez le nombre de *couches décrites* ou désactivez la liste des champs
 
 ### Problèmes de plugin
 
@@ -200,18 +208,18 @@ Les options de configuration suivantes sont disponibles dans les paramètres :
 
 ## 📝 Historique des versions
 
+Voir [CHANGELOG.md](CHANGELOG.md).
+
+### Version 1.1.0 (2026-12-07)
+- Historique de conversation et contexte du projet transmis à l'IA
+- Exécution du code PyQGIS proposé, avec confirmation
+- Streaming avec bouton Arrêter, régénération, suggestions
+- Panneau ancrable, raccourci clavier
+- OpenRouter, Ollama, LM Studio ; liste des modèles récupérable
+- Export Markdown, nombreuses corrections (Anthropic, Gemini, QGIS 4, test de connexion)
+
 ### Version 1.0.0 (2026-10-16)
-- Version initiale
-- Interface de chat de base
-- Analyse de projet
-- Exécution d'outils
-- Support de plusieurs fournisseurs d'IA
-- Configuration des paramètres
-- **NOUVEAU**: Interface complètement traduite en français
-- **NOUVEAU**: Gestion de l'historique des conversations
-- **NOUVEAU**: Support des conversations multiples avec onglets
-- **NOUVEAU**: Sauvegarde automatique des conversations
-- **NOUVEAU**: Export/Import de conversations
+- Version initiale : chat, analyse de projet, multi-fournisseurs, conversations multiples
 
 ---
 
@@ -224,7 +232,7 @@ Les contributions sont les bienvenues ! Veuillez suivre ces étapes :
 1. Forker le dépôt
 2. Créer une branche de fonctionnalité
 3. Effectuer vos modifications
-4. Tester soigneusement
+4. Lancer les tests (`python -m pytest`)
 5. Soumettre une pull request
 
 ## 📄 Licence
@@ -237,4 +245,4 @@ Pour le support, veuillez :
 
 1. Consulter la page [Problèmes](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/issues) pour les problèmes connus
 2. Créer un nouveau problème si votre problème n'est pas déjà signalé
-3. Inclure autant de détails que possible (version de QGIS, étapes pour reproduire, messages d'erreur)
+3. Inclure autant de détails que possible (version de QGIS, fournisseur et modèle, étapes pour reproduire, messages du journal)

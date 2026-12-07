@@ -1,454 +1,549 @@
 """
 Dialogue de configuration pour l'Assistant IA QGIS.
 
-Ce dialogue permet aux utilisateurs de configurer les paramètres de l'API :
-- URL de l'API
-- Clé API
-- Modèle utilisé
+Onglets :
+- Connexion : fournisseur, URL, clé API, modèle (avec récupération de la liste
+  des modèles et test de connexion) ;
+- Génération : température, tokens, délai, nouvelles tentatives, streaming, historique ;
+- Contexte et code : contexte du projet transmis à l'IA, exécution de code ;
+- Instructions : instructions personnalisées ajoutées à l'invite système ;
+- Interface : mode d'affichage (panneau ancré ou fenêtre).
 """
 
-import os
-from qgis.PyQt.QtCore import Qt, QCoreApplication, QSettings
+import threading
+
+from qgis.PyQt.QtCore import Qt, QCoreApplication, QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, 
-    QLineEdit, QComboBox, QPushButton, QFormLayout,
-    QMessageBox, QGroupBox, QTextEdit, QCheckBox,
-    QFrame, QSizePolicy
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
 )
-from qgis.PyQt.QtGui import QFont, QIcon, QDoubleValidator, QIntValidator
-from .ai_engine import AIEngine
+
+from .config import DEFAULTS, PluginSettings
+from .llm_client import PROVIDERS, LLMClient, LLMConfig, LLMError
+from .prompts import build_system_prompt, clean_custom_instructions
+from .utils import plugin_icon
+
+
+class _BackgroundTask(QObject):
+    """
+    Exécute une fonction dans un thread Python et renvoie le résultat via un signal.
+
+    Les signaux doivent être connectés à des méthodes d'un QObject du thread principal
+    afin d'être délivrés dans ce thread (connexion en file d'attente).
+    """
+
+    succeeded = pyqtSignal(str, object)
+    failed = pyqtSignal(str, str)
+
+    def __init__(self, name, function):
+        super().__init__()
+        self.name = name
+        self.function = function
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            self.succeeded.emit(self.name, self.function())
+        except LLMError as exc:
+            self.failed.emit(self.name, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(self.name, f"Erreur inattendue : {exc}")
 
 
 class AISettingsDialog(QDialog):
-    """
-    Dialogue de configuration des paramètres de l'API IA.
-    
-    Ce dialogue permet de configurer :
-    - URL de l'API
-    - Clé API
-    - Modèle utilisé
-    - Paramètres avancés
-    """
-    
+    """Dialogue de configuration des paramètres de l'Assistant IA."""
+
+    settings_saved = pyqtSignal()
+
     def __init__(self, iface, settings, parent=None):
         super().__init__(parent)
         self.iface = iface
         self.settings = settings
-        
-        # Available models (can be extended)
-        self.available_models = [
-            {
-                'id': 'gpt-4',
-                'name': 'GPT-4',
-                'provider': 'OpenAI',
-                'description': 'Modèle le plus performant pour les tâches complexes'
-            },
-            {
-                'id': 'gpt-3.5-turbo',
-                'name': 'GPT-3.5 Turbo',
-                'provider': 'OpenAI',
-                'description': 'Modèle rapide et économique'
-            },
-            {
-                'id': 'mistral-large',
-                'name': 'Mistral Large',
-                'provider': 'Mistral AI',
-                'description': 'Alternative open-source avec de bonnes performances'
-            },
-            {
-                'id': 'llama-3-70b',
-                'name': 'Llama 3 70B',
-                'provider': 'Meta',
-                'description': 'Modèle open-source avancé'
-            },
-            {
-                'id': 'claude-3-sonnet',
-                'name': 'Claude 3 Sonnet',
-                'provider': 'Anthropic',
-                'description': 'Équilibre entre performance et vitesse'
-            },
-            {
-                'id': 'claude-3-haiku',
-                'name': 'Claude 3 Haiku',
-                'provider': 'Anthropic',
-                'description': 'Modèle rapide et efficace'
-            },
-            {
-                'id': 'gemini-1.5-pro',
-                'name': 'Gemini 1.5 Pro',
-                'provider': 'Google',
-                'description': 'Modèle multimodal avancé de Google'
-            }
-        ]
-        
-        # Setup UI
+        self.prefs = PluginSettings(settings)
+        self._tasks = {}
+        self._fetched_models = {}
+
         self._setup_ui()
         self._load_settings()
         self._setup_connections()
-    
+        self._update_provider_hint()
+
+        geometry = settings.value("settings_dialog_geometry", None)
+        if geometry is not None:
+            try:
+                self.restoreGeometry(geometry)
+            except TypeError:
+                pass
+
+    # -- Interface -----------------------------------------------------------------
+
     def _setup_ui(self):
-        """Configurer l'interface utilisateur."""
-        self.setMinimumSize(600, 400)
-        self.setWindowIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'settings.svg'
-            )
-        ))
-        
         self.setWindowTitle(self.tr("Paramètres de l'Assistant IA"))
-        
-        # Main layout
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(15, 15, 15, 15)
-        main_layout.setSpacing(15)
-        
-        # Configuration de l'API - Groupe
-        api_group = QGroupBox(self.tr("Configuration de l'API"))
-        api_layout = QFormLayout(api_group)
-        api_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        api_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        api_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        
-        # Champ URL de l'API
-        self.api_url_label = QLabel(self.tr("URL de l'API :"))
+        self.setWindowIcon(plugin_icon("settings.svg"))
+        self.setMinimumSize(620, 500)
+
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs, 1)
+
+        self.tabs.addTab(self._build_connection_tab(), self.tr("Connexion"))
+        self.tabs.addTab(self._build_generation_tab(), self.tr("Génération"))
+        self.tabs.addTab(self._build_context_tab(), self.tr("Contexte et code"))
+        self.tabs.addTab(self._build_prompt_tab(), self.tr("Instructions"))
+        self.tabs.addTab(self._build_interface_tab(), self.tr("Interface"))
+
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(Qt.TextFormat.RichText)
+        self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.status_label)
+
+        buttons = QHBoxLayout()
+        self.test_connection_button = QPushButton(self.tr("Tester la connexion"))
+        self.test_connection_button.setIcon(plugin_icon("test.svg"))
+        self.test_connection_button.setToolTip(
+            self.tr("Envoyer une courte requête avec les paramètres saisis (non enregistrés)"))
+        buttons.addWidget(self.test_connection_button)
+        buttons.addStretch()
+        self.button_box = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.RestoreDefaults)
+        self.save_button = self.button_box.button(QDialogButtonBox.StandardButton.Save)
+        self.save_button.setText(self.tr("Enregistrer"))
+        self.save_button.setIcon(plugin_icon("save.svg"))
+        self.cancel_button = self.button_box.button(QDialogButtonBox.StandardButton.Cancel)
+        self.cancel_button.setText(self.tr("Annuler"))
+        self.button_box.button(QDialogButtonBox.StandardButton.RestoreDefaults).setText(
+            self.tr("Valeurs par défaut"))
+        buttons.addWidget(self.button_box)
+        layout.addLayout(buttons)
+
+    def _form_tab(self):
+        widget = QWidget()
+        form = QFormLayout(widget)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        return widget, form
+
+    def _build_connection_tab(self):
+        widget, form = self._form_tab()
+
+        self.provider_combo = QComboBox()
+        for key, preset in PROVIDERS.items():
+            self.provider_combo.addItem(self.tr(preset["label"]), key)
+        form.addRow(self.tr("Fournisseur :"), self.provider_combo)
+
         self.api_url_input = QLineEdit()
-        self.api_url_input.setPlaceholderText(
-            self.tr("https://api.openai.com/v1 ou https://api.mistral.ai/v1")
-        )
-        self.api_url_input.setToolTip(
-            self.tr("URL de base pour le point de terminaison de l'API")
-        )
-        
-        # Champ Clé API
-        self.api_key_label = QLabel(self.tr("Clé API :"))
+        self.api_url_input.setPlaceholderText("https://api.openai.com/v1")
+        self.api_url_input.setToolTip(self.tr("URL de base de l'API du fournisseur"))
+        form.addRow(self.tr("URL de l'API :"), self.api_url_input)
+
+        key_row = QHBoxLayout()
         self.api_key_input = QLineEdit()
         self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.api_key_input.setPlaceholderText(self.tr("Entrez votre clé API"))
-        self.api_key_input.setToolTip(
-            self.tr("Votre clé API pour l'authentification")
-        )
-        
-        # Case à cocher pour afficher la clé API
-        self.show_api_key_checkbox = QCheckBox(self.tr("Afficher la clé API"))
-        self.show_api_key_checkbox.setToolTip(
-            self.tr("Cocher pour afficher/masquer la clé API")
-        )
-        
-        # Sélection du modèle
-        self.model_label = QLabel(self.tr("Modèle :"))
+        self.show_api_key_checkbox = QCheckBox(self.tr("Afficher"))
+        key_row.addWidget(self.api_key_input, 1)
+        key_row.addWidget(self.show_api_key_checkbox)
+        form.addRow(self.tr("Clé API :"), key_row)
+
+        model_row = QHBoxLayout()
         self.model_combo = QComboBox()
-        self.model_combo.setToolTip(
-            self.tr("Sélectionnez le modèle IA à utiliser")
-        )
-        
-        # Add models to combo box
-        for model in self.available_models:
-            model_text = f"{model['name']} ({model['provider']}) - {model['description']}"
-            self.model_combo.addItem(model_text, model['id'])
-        
-        # Add fields to API layout
-        api_layout.addRow(self.api_url_label, self.api_url_input)
-        api_layout.addRow(self.api_key_label, self.api_key_input)
-        api_layout.addRow(self.model_label, self.model_combo)
-        
-        # Add show key checkbox
-        key_layout = QHBoxLayout()
-        key_layout.addWidget(self.show_api_key_checkbox)
-        key_layout.addStretch()
-        api_layout.addRow("", key_layout)
-        
-        # Paramètres avancés - Groupe
-        advanced_group = QGroupBox(self.tr("Paramètres avancés"))
-        advanced_layout = QFormLayout(advanced_group)
-        advanced_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        advanced_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        advanced_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        
-        # Température
-        self.temperature_label = QLabel(self.tr("Température :"))
-        self.temperature_input = QLineEdit()
-        self.temperature_input.setPlaceholderText("0.7")
-        self.temperature_input.setToolTip(
-            self.tr("Contrôle l'aléatoire dans les réponses IA (0.0 à 2.0)")
-        )
-        self.temperature_input.setValidator(
-            self._create_double_validator(0.0, 2.0)
-        )
-        
-        # Max tokens
-        self.max_tokens_label = QLabel(self.tr("Tokens maximum :"))
-        self.max_tokens_input = QLineEdit()
-        self.max_tokens_input.setPlaceholderText("4096")
-        self.max_tokens_input.setToolTip(
-            self.tr("Nombre maximum de tokens dans la réponse")
-        )
-        self.max_tokens_input.setValidator(
-            self._create_int_validator(1, 32768)
-        )
-        
-        # Invite système
-        self.system_prompt_label = QLabel(self.tr("Invite système :"))
-        self.system_prompt_input = QTextEdit()
-        self.system_prompt_input.setPlaceholderText(
-            self.tr("Vous êtes un assistant IA utile pour QGIS...")
-        )
-        self.system_prompt_input.setToolTip(
-            self.tr("Invite système personnalisée pour guider le comportement de l'IA")
-        )
-        self.system_prompt_input.setMaximumHeight(100)
-        
-        # Add advanced fields
-        advanced_layout.addRow(self.temperature_label, self.temperature_input)
-        advanced_layout.addRow(self.max_tokens_label, self.max_tokens_input)
-        advanced_layout.addRow(self.system_prompt_label, self.system_prompt_input)
-        
-        # Bouton Tester la connexion
-        self.test_connection_button = QPushButton(
-            self.tr("Tester la connexion")
-        )
-        self.test_connection_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'test.svg'
-            )
-        ))
-        self.test_connection_button.setToolTip(
-            self.tr("Tester la connexion à l'API avec les paramètres actuels")
-        )
-        
-        # Bouton Sauvegarder
-        self.save_button = QPushButton(self.tr("Sauvegarder les paramètres"))
-        self.save_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'save.svg'
-            )
-        ))
-        self.save_button.setToolTip(
-            self.tr("Sauvegarder les paramètres actuels")
-        )
-        
-        # Bouton Annuler
-        self.cancel_button = QPushButton(self.tr("Annuler"))
-        self.cancel_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'cancel.svg'
-            )
-        ))
-        self.cancel_button.setToolTip(
-            self.tr("Annuler et fermer la fenêtre")
-        )
-        
-        # Layout des boutons
-        button_layout = QHBoxLayout()
-        button_layout.addWidget(self.test_connection_button)
-        button_layout.addStretch()
-        button_layout.addWidget(self.cancel_button)
-        button_layout.addWidget(self.save_button)
-        
-        # Add groups to main layout
-        main_layout.addWidget(api_group)
-        main_layout.addWidget(advanced_group)
-        main_layout.addLayout(button_layout)
-        
-        # Label de statut
-        self.status_label = QLabel()
-        self.status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.status_label.setStyleSheet("color: #666;")
-        main_layout.addWidget(self.status_label)
-    
+        self.model_combo.setEditable(True)
+        self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.model_combo.setToolTip(self.tr(
+            "Choisissez un modèle ou saisissez librement son identifiant"))
+        self.model_combo.setSizePolicy(self.api_url_input.sizePolicy())
+        self.fetch_models_button = QPushButton(self.tr("Récupérer la liste"))
+        self.fetch_models_button.setToolTip(self.tr(
+            "Interroger le fournisseur pour lister les modèles disponibles"))
+        model_row.addWidget(self.model_combo, 1)
+        model_row.addWidget(self.fetch_models_button)
+        form.addRow(self.tr("Modèle :"), model_row)
+
+        self.provider_hint = QLabel()
+        self.provider_hint.setWordWrap(True)
+        self.provider_hint.setOpenExternalLinks(True)
+        self.provider_hint.setStyleSheet("color: #757575;")
+        form.addRow("", self.provider_hint)
+        return widget
+
+    def _build_generation_tab(self):
+        widget, form = self._form_tab()
+
+        self.temperature_input = QDoubleSpinBox()
+        self.temperature_input.setRange(0.0, 2.0)
+        self.temperature_input.setSingleStep(0.1)
+        self.temperature_input.setDecimals(2)
+        self.temperature_input.setToolTip(self.tr(
+            "Contrôle la créativité des réponses (0 = déterministe). Ignorée par les modèles "
+            "qui ne la prennent pas en charge."))
+        form.addRow(self.tr("Température :"), self.temperature_input)
+
+        self.max_tokens_input = QSpinBox()
+        self.max_tokens_input.setRange(16, 200000)
+        self.max_tokens_input.setSingleStep(512)
+        self.max_tokens_input.setToolTip(self.tr("Longueur maximale d'une réponse"))
+        form.addRow(self.tr("Tokens maximum :"), self.max_tokens_input)
+
+        self.timeout_input = QSpinBox()
+        self.timeout_input.setRange(5, 3600)
+        self.timeout_input.setSuffix(" s")
+        self.timeout_input.setToolTip(self.tr("Délai d'attente maximal d'une réponse"))
+        form.addRow(self.tr("Délai d'attente :"), self.timeout_input)
+
+        self.retries_input = QSpinBox()
+        self.retries_input.setRange(0, 10)
+        self.retries_input.setToolTip(self.tr(
+            "Nouvelles tentatives automatiques en cas d'erreur temporaire (surcharge, "
+            "limite de débit, coupure réseau)"))
+        form.addRow(self.tr("Nouvelles tentatives :"), self.retries_input)
+
+        self.history_input = QSpinBox()
+        self.history_input.setRange(0, 500)
+        self.history_input.setSpecialValueText(self.tr("Illimité"))
+        self.history_input.setToolTip(self.tr(
+            "Nombre de messages récents transmis à l'IA pour garder le fil de la "
+            "conversation (0 = tous)"))
+        form.addRow(self.tr("Messages d'historique :"), self.history_input)
+
+        self.streaming_checkbox = QCheckBox(self.tr("Afficher les réponses au fil de l'eau "
+                                                    "(streaming)"))
+        form.addRow("", self.streaming_checkbox)
+        return widget
+
+    def _build_context_tab(self):
+        widget, form = self._form_tab()
+
+        self.context_checkbox = QCheckBox(self.tr(
+            "Joindre automatiquement le contexte du projet à chaque requête"))
+        self.context_checkbox.setToolTip(self.tr(
+            "Nom et SCR du projet, liste des couches, couche active, sélection et emprise "
+            "de la carte"))
+        form.addRow(self.context_checkbox)
+
+        self.context_fields_checkbox = QCheckBox(self.tr("Inclure la liste des champs"))
+        form.addRow("", self.context_fields_checkbox)
+
+        self.context_rows_input = QSpinBox()
+        self.context_rows_input.setRange(0, 50)
+        self.context_rows_input.setSpecialValueText(self.tr("Aucune"))
+        self.context_rows_input.setToolTip(self.tr(
+            "Nombre d'entités d'exemple de la couche active envoyées à l'IA. Attention : "
+            "ces données quittent votre poste si le fournisseur est distant."))
+        form.addRow(self.tr("Entités d'exemple :"), self.context_rows_input)
+
+        self.context_layers_input = QSpinBox()
+        self.context_layers_input.setRange(1, 500)
+        form.addRow(self.tr("Couches décrites (max.) :"), self.context_layers_input)
+
+        separator = QLabel()
+        form.addRow(separator)
+
+        self.code_checkbox = QCheckBox(self.tr(
+            "Permettre l'exécution du code Python proposé par l'IA"))
+        self.code_checkbox.setToolTip(self.tr(
+            "Ajoute un bouton « Exécuter » sous les blocs de code Python des réponses"))
+        form.addRow(self.code_checkbox)
+
+        self.confirm_checkbox = QCheckBox(self.tr(
+            "Demander confirmation (et afficher le code) avant chaque exécution"))
+        form.addRow("", self.confirm_checkbox)
+
+        warning = QLabel(self.tr(
+            "Le code s'exécute dans QGIS avec vos droits : relisez-le avant de l'exécuter. "
+            "Désactiver la confirmation n'est pas recommandé."))
+        warning.setWordWrap(True)
+        warning.setStyleSheet("color: #b45309;")
+        form.addRow("", warning)
+        return widget
+
+    def _build_prompt_tab(self):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        intro = QLabel(self.tr(
+            "Instructions personnalisées ajoutées à l'invite système de l'assistant "
+            "(ex. « Réponds toujours en anglais », « Mes données sont en Lambert-93 », "
+            "« Privilégie les outils GDAL »)."))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.system_prompt_input = QPlainTextEdit()
+        self.system_prompt_input.setPlaceholderText(self.tr("Aucune instruction supplémentaire"))
+        layout.addWidget(self.system_prompt_input, 1)
+        self.preview_prompt_button = QPushButton(self.tr("Aperçu de l'invite système complète"))
+        layout.addWidget(self.preview_prompt_button, 0, Qt.AlignmentFlag.AlignLeft)
+        return widget
+
+    def _build_interface_tab(self):
+        widget, form = self._form_tab()
+        self.display_combo = QComboBox()
+        self.display_combo.addItem(self.tr("Panneau ancré dans QGIS"), "dock")
+        self.display_combo.addItem(self.tr("Fenêtre séparée"), "dialog")
+        form.addRow(self.tr("Affichage :"), self.display_combo)
+        note = QLabel(self.tr("Le changement s'applique à la prochaine ouverture de "
+                              "l'assistant."))
+        note.setStyleSheet("color: #757575;")
+        form.addRow("", note)
+        return widget
+
     def _setup_connections(self):
-        """Configurer les connexions des signaux."""
-        self.show_api_key_checkbox.stateChanged.connect(
-            self._toggle_api_key_visibility
-        )
-        self.test_connection_button.clicked.connect(
-            self._test_connection
-        )
-        self.save_button.clicked.connect(self._save_settings)
-        self.cancel_button.clicked.connect(self.close)
-    
-    def _create_double_validator(self, minimum, maximum):
-        """Créer un validateur pour les valeurs décimales."""
-        validator = QDoubleValidator()
-        validator.setRange(minimum, maximum, 2)  # 2 décimales
-        return validator
-    
-    def _create_int_validator(self, minimum, maximum):
-        """Créer un validateur pour les valeurs entières."""
-        validator = QIntValidator()
-        validator.setRange(minimum, maximum)
-        return validator
-    
-    def _toggle_api_key_visibility(self, state):
-        """Basculer la visibilité de la clé API."""
-        if state == Qt.CheckState.Checked:
-            self.api_key_input.setEchoMode(QLineEdit.EchoMode.Normal)
-        else:
-            self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-    
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self.show_api_key_checkbox.toggled.connect(
+            lambda checked: self.api_key_input.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password))
+        self.fetch_models_button.clicked.connect(self._fetch_models)
+        self.test_connection_button.clicked.connect(self._test_connection)
+        self.preview_prompt_button.clicked.connect(self._preview_prompt)
+        self.code_checkbox.toggled.connect(self.confirm_checkbox.setEnabled)
+        self.context_checkbox.toggled.connect(self._update_context_widgets)
+        self.button_box.accepted.connect(self._save_settings)
+        self.button_box.rejected.connect(self.reject)
+        self.button_box.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(
+            self._restore_defaults)
+
+    # -- Chargement / enregistrement -----------------------------------------------
+
     def _load_settings(self):
-        """Charger les paramètres depuis l'objet settings."""
-        # Charger les paramètres de l'API
-        api_url = self.settings.value("api_url", "https://api.openai.com/v1")
-        api_key = self.settings.value("api_key", "")
-        model_id = self.settings.value("model_id", "gpt-3.5-turbo")
-        
-        self.api_url_input.setText(api_url)
-        self.api_key_input.setText(api_key)
-        
-        # Trouver et sélectionner le modèle
-        for i in range(self.model_combo.count()):
-            if self.model_combo.itemData(i) == model_id:
-                self.model_combo.setCurrentIndex(i)
-                break
-        
-        # Charger les paramètres avancés
-        temperature = self.settings.value("temperature", 0.7)
-        max_tokens = self.settings.value("max_tokens", 4096)
-        system_prompt = self.settings.value(
-            "system_prompt",
-            self.tr("Vous êtes un assistant IA utile pour QGIS. Vous pouvez analyser des projets QGIS, exécuter des outils, et répondre à des questions sur les SIG et l'analyse géospatiale. Fournissez toujours des réponses utiles, précises et claires.")
-        )
-        
-        self.temperature_input.setText(str(temperature))
-        self.max_tokens_input.setText(str(max_tokens))
-        self.system_prompt_input.setText(system_prompt)
-        
-        # Mettre à jour le statut
+        prefs = self.prefs
+        self._select_data(self.provider_combo, prefs.provider)
+        self.api_url_input.setText(prefs.api_url)
+        self.api_key_input.setText(prefs.get_str("api_key"))
+        self._fill_models(prefs.provider, prefs.get_str("model_id"))
+
+        self.temperature_input.setValue(prefs.get_float("temperature", 0.0, 2.0))
+        self.max_tokens_input.setValue(prefs.get_int("max_tokens", 16, 200000))
+        self.timeout_input.setValue(prefs.get_int("timeout", 5, 3600))
+        self.retries_input.setValue(prefs.get_int("max_retries", 0, 10))
+        self.history_input.setValue(prefs.get_int("history_messages", 0, 500))
+        self.streaming_checkbox.setChecked(prefs.get_bool("streaming"))
+
+        self.context_checkbox.setChecked(prefs.get_bool("include_project_context"))
+        self.context_fields_checkbox.setChecked(prefs.get_bool("context_include_fields"))
+        self.context_rows_input.setValue(prefs.get_int("context_sample_rows", 0, 50))
+        self.context_layers_input.setValue(prefs.get_int("context_max_layers", 1, 500))
+        self.code_checkbox.setChecked(prefs.get_bool("enable_code_execution"))
+        self.confirm_checkbox.setChecked(prefs.get_bool("confirm_code_execution"))
+        self.confirm_checkbox.setEnabled(self.code_checkbox.isChecked())
+        self._update_context_widgets()
+
+        self.system_prompt_input.setPlainText(
+            clean_custom_instructions(prefs.get_str("system_prompt")))
+        self._select_data(self.display_combo, prefs.get_str("display_mode") or "dock")
         self._update_status_message()
-    
+
     def _save_settings(self):
-        """Sauvegarder les paramètres dans l'objet settings."""
-        # Sauvegarder les paramètres de l'API
-        self.settings.setValue("api_url", self.api_url_input.text())
-        self.settings.setValue("api_key", self.api_key_input.text())
-        self.settings.setValue(
-            "model_id",
-            self.model_combo.currentData()
-        )
-        
-        # Sauvegarder les paramètres avancés
-        try:
-            temperature = float(self.temperature_input.text() or "0.7")
-            self.settings.setValue("temperature", temperature)
-        except ValueError:
-            self.settings.setValue("temperature", 0.7)
-        
-        try:
-            max_tokens = int(self.max_tokens_input.text() or "4096")
-            self.settings.setValue("max_tokens", max_tokens)
-        except ValueError:
-            self.settings.setValue("max_tokens", 4096)
-        
-        self.settings.setValue("system_prompt", self.system_prompt_input.toPlainText())
-        
-        # Synchroniser les paramètres
-        self.settings.sync()
-        
-        # Afficher le message de succès
-        self._show_status_message(
-            self.tr("Paramètres sauvegardés avec succès !"),
-            "success"
-        )
-        
-        # Fermer le dialogue après un court délai
-        self._close_after_delay(1000)
-    
-    def _test_connection(self):
-        """Tester la connexion à l'API."""
-        self._show_status_message(
-            self.tr("Test de connexion en cours..."),
-            "info"
-        )
-        
-        # Récupérer les paramètres actuels
-        api_url = self.api_url_input.text()
-        api_key = self.api_key_input.text()
-        model_id = self.model_combo.currentData()
-        
-        # Créer un objet settings temporaire
-        test_settings = QSettings("QGIS_AI_Assistant", "Settings")
-        test_settings.setValue("api_url", api_url)
-        test_settings.setValue("api_key", api_key)
-        test_settings.setValue("model_id", model_id)
-        
-        try:
-            # Créer le moteur IA et tester la connexion
-            ai_engine = AIEngine(test_settings)
-            test_prompt = self.tr("Dis 'test réussi'")
-            response = ai_engine.get_response(test_prompt)
-            
-            if "test réussi" in response.lower() or "test successful" in response.lower():
-                self._show_status_message(
-                    self.tr("Test de connexion réussi !"),
-                    "success"
-                )
-            else:
-                self._show_status_message(
-                    self.tr("Test de connexion échoué. Réponse inattendue : {}").format(
-                        response[:100]
-                    ),
-                    "error"
-                )
-        
-        except Exception as e:
-            self._show_status_message(
-                self.tr("Test de connexion échoué : {}").format(str(e)),
-                "error"
-            )
-        
-        finally:
-            # Nettoyer
-            del test_settings
-    
-    def _show_status_message(self, message, message_type="info"):
-        """Afficher un message de statut."""
-        colors = {
-            "success": "#4caf50",
-            "error": "#f44336",
-            "info": "#2196f3"
+        provider = self.provider_combo.currentData()
+        values = {
+            "provider": provider,
+            "api_url": self.api_url_input.text().strip(),
+            "api_key": self.api_key_input.text().strip(),
+            "model_id": self.model_combo.currentText().strip(),
+            "temperature": round(self.temperature_input.value(), 2),
+            "max_tokens": self.max_tokens_input.value(),
+            "timeout": self.timeout_input.value(),
+            "max_retries": self.retries_input.value(),
+            "history_messages": self.history_input.value(),
+            "streaming": self.streaming_checkbox.isChecked(),
+            "include_project_context": self.context_checkbox.isChecked(),
+            "context_include_fields": self.context_fields_checkbox.isChecked(),
+            "context_sample_rows": self.context_rows_input.value(),
+            "context_max_layers": self.context_layers_input.value(),
+            "enable_code_execution": self.code_checkbox.isChecked(),
+            "confirm_code_execution": self.confirm_checkbox.isChecked(),
+            "system_prompt": self.system_prompt_input.toPlainText().strip(),
+            "display_mode": self.display_combo.currentData(),
         }
+        for key, value in values.items():
+            self.prefs.set(key, value)
+        self.prefs.sync()
+        self.settings_saved.emit()
+        self.accept()
+
+    def _restore_defaults(self):
+        """Rétablir les valeurs par défaut (hors fournisseur, URL et clé API)."""
+        self.temperature_input.setValue(DEFAULTS["temperature"])
+        self.max_tokens_input.setValue(DEFAULTS["max_tokens"])
+        self.timeout_input.setValue(DEFAULTS["timeout"])
+        self.retries_input.setValue(DEFAULTS["max_retries"])
+        self.history_input.setValue(DEFAULTS["history_messages"])
+        self.streaming_checkbox.setChecked(DEFAULTS["streaming"])
+        self.context_checkbox.setChecked(DEFAULTS["include_project_context"])
+        self.context_fields_checkbox.setChecked(DEFAULTS["context_include_fields"])
+        self.context_rows_input.setValue(DEFAULTS["context_sample_rows"])
+        self.context_layers_input.setValue(DEFAULTS["context_max_layers"])
+        self.code_checkbox.setChecked(DEFAULTS["enable_code_execution"])
+        self.confirm_checkbox.setChecked(DEFAULTS["confirm_code_execution"])
+        self.system_prompt_input.clear()
+        self._select_data(self.display_combo, DEFAULTS["display_mode"])
+        self._show_status(self.tr("Valeurs par défaut rétablies (non enregistrées)."), "info")
+
+    # -- Fournisseurs et modèles -----------------------------------------------------
+
+    @staticmethod
+    def _select_data(combo, value):
+        index = combo.findData(value)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _fill_models(self, provider, current_model=""):
+        models = list(self._fetched_models.get(provider) or PROVIDERS[provider]["models"])
+        self.model_combo.clear()
+        self.model_combo.addItems(models)
+        if current_model:
+            index = self.model_combo.findText(current_model)
+            if index < 0:
+                self.model_combo.insertItem(0, current_model)
+                index = 0
+            self.model_combo.setCurrentIndex(index)
+        elif models:
+            self.model_combo.setCurrentIndex(0)
+
+    def _on_provider_changed(self):
+        provider = self.provider_combo.currentData()
+        preset = PROVIDERS[provider]
+        if preset["url"] or provider != "custom":
+            self.api_url_input.setText(preset["url"])
+        self._fill_models(provider)
+        self._update_provider_hint()
+        self._update_status_message()
+
+    def _update_provider_hint(self):
+        provider = self.provider_combo.currentData()
+        preset = PROVIDERS[provider]
+        hints = []
+        if preset["key_url"]:
+            hints.append(self.tr("Obtenir une clé API : <a href='{0}'>{0}</a>").format(
+                preset["key_url"]))
+        if not preset["needs_key"]:
+            hints.append(self.tr("Clé API facultative pour ce fournisseur."))
+        if provider == "ollama":
+            hints.append(self.tr("Ollama doit être lancé localement (<code>ollama serve</code>) "
+                                 "et le modèle téléchargé (<code>ollama pull …</code>)."))
+        if provider == "custom":
+            hints.append(self.tr("Tout service compatible avec l'API OpenAI "
+                                 "(<code>/chat/completions</code>)."))
+        self.provider_hint.setText("<br>".join(hints))
+
+    def _update_context_widgets(self):
+        enabled = self.context_checkbox.isChecked()
+        for widget in (self.context_fields_checkbox, self.context_rows_input,
+                       self.context_layers_input):
+            widget.setEnabled(enabled)
+
+    def _form_config(self):
+        """Configuration LLM construite à partir du formulaire (sans l'enregistrer)."""
+        return LLMConfig(
+            provider=self.provider_combo.currentData(),
+            api_url=self.api_url_input.text().strip(),
+            api_key=self.api_key_input.text().strip(),
+            model=self.model_combo.currentText().strip(),
+            temperature=self.temperature_input.value(),
+            max_tokens=256,
+            timeout=min(self.timeout_input.value(), 60),
+            max_retries=0,
+            system_prompt="Tu es un assistant de test. Réponds très brièvement.",
+        )
+
+    def _run_task(self, name, function, busy_button, **context):
+        """Lancer une tâche réseau en arrière-plan (« models » ou « test »)."""
+        if name in self._tasks:
+            return
+        task = _BackgroundTask(name, function)
+        task.succeeded.connect(self._on_task_succeeded)
+        task.failed.connect(self._on_task_failed)
+        self._tasks[name] = (task, busy_button, context)
+        busy_button.setEnabled(False)
+        task.start()
+
+    def _finish_task(self, name):
+        _task, busy_button, context = self._tasks.pop(name, (None, None, {}))
+        if busy_button is not None:
+            busy_button.setEnabled(True)
+        return context
+
+    def _on_task_succeeded(self, name, result):
+        context = self._finish_task(name)
+        if name == "models":
+            provider = context.get("provider")
+            if not result:
+                self._show_status(self.tr("Le fournisseur n'a renvoyé aucun modèle."), "error")
+                return
+            self._fetched_models[provider] = result
+            if self.provider_combo.currentData() == provider:
+                self._fill_models(provider, context.get("current", ""))
+                self.model_combo.showPopup()
+            self._show_status(self.tr("{} modèle(s) disponible(s).").format(len(result)),
+                              "success")
+        elif name == "test":
+            preview = str(result).strip().replace("\n", " ")[:120]
+            self._show_status(self.tr("✔ Connexion réussie. Réponse du modèle : « {} »").format(
+                preview), "success")
+
+    def _on_task_failed(self, name, error):
+        self._finish_task(name)
+        if name == "test":
+            error = self.tr("✖ Échec de la connexion : {}").format(error)
+        self._show_status(error, "error")
+
+    def _fetch_models(self):
+        config = self._form_config()
+        self._show_status(self.tr("Récupération de la liste des modèles…"), "info")
+        self._run_task("models", lambda: LLMClient(config).list_models(),
+                       self.fetch_models_button, provider=config.provider,
+                       current=self.model_combo.currentText().strip())
+
+    def _test_connection(self):
+        config = self._form_config()
+        self._show_status(self.tr("Test de connexion en cours…"), "info")
+        message = [{"role": "user", "content": "Réponds uniquement : OK"}]
+        self._run_task("test", lambda: LLMClient(config).chat(message),
+                       self.test_connection_button)
+
+    def _preview_prompt(self):
+        prompt = build_system_prompt(
+            custom_instructions=self.system_prompt_input.toPlainText(),
+            project_context=self.tr("[contexte du projet ajouté automatiquement]")
+            if self.context_checkbox.isChecked() else "",
+            allow_code=self.code_checkbox.isChecked(),
+        )
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr("Invite système complète"))
+        dialog.resize(700, 500)
+        layout = QVBoxLayout(dialog)
+        viewer = QPlainTextEdit(prompt)
+        viewer.setReadOnly(True)
+        layout.addWidget(viewer)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(dialog.reject)
+        layout.addWidget(close)
+        dialog.exec()
+
+    # -- Statut ------------------------------------------------------------------------
+
+    def _show_status(self, message, message_type="info"):
+        colors = {"success": "#2e7d32", "error": "#c62828", "info": "#1565c0"}
         color = colors.get(message_type, "#666")
-        
-        self.status_label.setText(
-            f'<span style="color: {color};">{message}</span>'
-        )
-    
+        safe = (str(message).replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;"))
+        self.status_label.setText(f'<span style="color: {color};">{safe}</span>')
+
     def _update_status_message(self):
-        """Mettre à jour le message de statut en fonction des paramètres actuels."""
-        if self.api_url_input.text() and self.api_key_input.text():
-            self._show_status_message(
-                self.tr("Paramètres configurés. Prêt à se connecter."),
-                "info"
-            )
+        provider = self.provider_combo.currentData()
+        if not self.api_url_input.text().strip():
+            self._show_status(self.tr("Veuillez saisir l'URL de l'API."), "info")
+        elif PROVIDERS[provider]["needs_key"] and not self.api_key_input.text().strip():
+            self._show_status(self.tr("Veuillez saisir votre clé API."), "info")
         else:
-            self._show_status_message(
-                self.tr("Veuillez configurer l'URL de l'API et la clé API."),
-                "info"
-            )
-    
-    def _close_after_delay(self, delay_ms):
-        """Fermer le dialogue après un délai."""
-        from qgis.PyQt.QtCore import QTimer
-        QTimer.singleShot(delay_ms, self.close)
-    
-    def closeEvent(self, event):
-        """Gérer l'événement de fermeture."""
-        # Sauvegarder l'état de la fenêtre
-        self.settings.setValue(
-            "settings_dialog_geometry",
-            self.saveGeometry()
-        )
-        
-        super().closeEvent(event)
-    
+            self._show_status(self.tr("Paramètres configurés. Utilisez « Tester la connexion » "
+                                      "pour vérifier."), "info")
+
+    def done(self, result):
+        self.settings.setValue("settings_dialog_geometry", self.saveGeometry())
+        super().done(result)
+
     def tr(self, message):
         """Traduction d'un message."""
         return QCoreApplication.translate('AISettingsDialog', message)

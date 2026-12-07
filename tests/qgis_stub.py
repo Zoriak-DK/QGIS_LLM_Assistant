@@ -1,0 +1,368 @@
+"""
+Module ``qgis`` factice pour exécuter les tests sans QGIS.
+
+``qgis.PyQt`` est redirigé vers PyQt6 et ``qgis.core`` fournit des doublures
+minimales des classes utilisées par le plugin. Ce module n'est installé que si
+le vrai module ``qgis`` est absent.
+"""
+
+import enum
+import sys
+import types
+
+
+def install():
+    """Installer le module ``qgis`` factice dans ``sys.modules``."""
+    if "qgis" in sys.modules:
+        return
+
+    from PyQt6 import QtCore, QtGui, QtWidgets
+
+    qgis = types.ModuleType("qgis")
+    qgis.__path__ = []
+    qgis.IS_STUB = True
+    pyqt = types.ModuleType("qgis.PyQt")
+    pyqt.__path__ = []
+    pyqt.QtCore = QtCore
+    pyqt.QtGui = QtGui
+    pyqt.QtWidgets = QtWidgets
+    qgis.PyQt = pyqt
+
+    core = types.ModuleType("qgis.core")
+    _populate_core(core)
+    qgis.core = core
+
+    processing = types.ModuleType("qgis.processing")
+    processing.run = lambda alg_id, params, **kwargs: {"OUTPUT": f"{alg_id}-result"}
+    qgis.processing = processing
+
+    sys.modules.update({
+        "qgis": qgis,
+        "qgis.PyQt": pyqt,
+        "qgis.PyQt.QtCore": QtCore,
+        "qgis.PyQt.QtGui": QtGui,
+        "qgis.PyQt.QtWidgets": QtWidgets,
+        "qgis.core": core,
+        "qgis.processing": processing,
+    })
+
+
+def _populate_core(core):
+    class MessageLevel(enum.Enum):
+        Info = 0
+        Warning = 1
+        Critical = 2
+        Success = 3
+
+    class Qgis:
+        QGIS_VERSION = "4.2.0-Stub"
+        QGIS_VERSION_INT = 40200
+    Qgis.MessageLevel = MessageLevel
+
+    class QgsMessageLog:
+        messages = []
+
+        @staticmethod
+        def logMessage(message, tag="", level=None):
+            QgsMessageLog.messages.append((tag, message, level))
+
+    class QgsRectangle:
+        def __init__(self, xmin=0.0, ymin=0.0, xmax=0.0, ymax=0.0):
+            if isinstance(xmin, QgsRectangle):
+                xmin, ymin, xmax, ymax = xmin._coords
+            self._coords = (xmin, ymin, xmax, ymax)
+
+        def xMinimum(self):
+            return self._coords[0]
+
+        def yMinimum(self):
+            return self._coords[1]
+
+        def xMaximum(self):
+            return self._coords[2]
+
+        def yMaximum(self):
+            return self._coords[3]
+
+        def width(self):
+            return self._coords[2] - self._coords[0]
+
+        def height(self):
+            return self._coords[3] - self._coords[1]
+
+        def area(self):
+            return self.width() * self.height()
+
+        def isEmpty(self):
+            return self.width() <= 0 or self.height() <= 0
+
+        def combineExtentWith(self, other):
+            a, b = self._coords, other._coords
+            self._coords = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+    class QgsCoordinateReferenceSystem:
+        def __init__(self, authid="EPSG:2154", description="RGF93 v1 / Lambert-93"):
+            self._authid = authid
+            self._description = description
+
+        def isValid(self):
+            return bool(self._authid)
+
+        def authid(self):
+            return self._authid
+
+        def description(self):
+            return self._description
+
+    class QgsWkbTypes:
+        @staticmethod
+        def displayString(wkb_type):
+            return str(wkb_type)
+
+        @staticmethod
+        def geometryDisplayString(geometry_type):
+            return str(geometry_type)
+
+    class QgsField:
+        def __init__(self, name, type_name="String"):
+            self._name = name
+            self._type_name = type_name
+
+        def name(self):
+            return self._name
+
+        def friendlyTypeString(self):
+            return self._type_name
+
+        def typeName(self):
+            return self._type_name
+
+        def length(self):
+            return 0
+
+        def precision(self):
+            return 0
+
+    class QgsFields(list):
+        def count(self):
+            return len(self)
+
+    class QgsMapLayer:
+        _counter = 0
+
+        def __init__(self, name="layer", crs=None, extent=None):
+            QgsMapLayer._counter += 1
+            self._id = f"{name}_{QgsMapLayer._counter}"
+            self._name = name
+            self._crs = crs or QgsCoordinateReferenceSystem()
+            self._extent = extent or QgsRectangle(0, 0, 10, 10)
+
+        def id(self):
+            return self._id
+
+        def name(self):
+            return self._name
+
+        def crs(self):
+            return self._crs
+
+        def extent(self):
+            return self._extent
+
+        def isValid(self):
+            return True
+
+        def source(self):
+            return f"/data/{self._name}"
+
+        def publicSource(self):
+            return self.source()
+
+        def providerType(self):
+            return "ogr"
+
+    class QgsVectorLayer(QgsMapLayer):
+        def __init__(self, name="vector", geometry="Polygon", wkb="MultiPolygon",
+                     fields=None, features=None, crs=None, extent=None):
+            if "?" in name:  # Couche mémoire « Point?crs=... »
+                name = "memory"
+            super().__init__(name, crs, extent)
+            self._geometry = geometry
+            self._wkb = wkb
+            self._fields = QgsFields(QgsField(f, t) for f, t in (fields or []))
+            self._features = features or []
+            self._selected = 0
+
+        def geometryType(self):
+            return self._geometry
+
+        def wkbType(self):
+            return self._wkb
+
+        def fields(self):
+            return self._fields
+
+        def featureCount(self):
+            return len(self._features)
+
+        def selectedFeatureCount(self):
+            return self._selected
+
+        def getFeatures(self, request=None):
+            limit = getattr(request, "limit", None)
+            return iter(self._features[:limit] if limit else self._features)
+
+    class QgsRasterLayer(QgsMapLayer):
+        def bandCount(self):
+            return 3
+
+        def width(self):
+            return 100
+
+        def height(self):
+            return 50
+
+        def rasterUnitsPerPixelX(self):
+            return 1.0
+
+        def rasterUnitsPerPixelY(self):
+            return 1.0
+
+    class QgsFeatureRequest:
+        NoGeometry = 1
+
+        def __init__(self):
+            self.limit = None
+
+        def setLimit(self, limit):
+            self.limit = limit
+
+        def setFlags(self, flags):
+            pass
+
+    class _LayerNode:
+        def __init__(self, layer):
+            self._layer = layer
+
+        def layer(self):
+            return self._layer
+
+        def isVisible(self):
+            return True
+
+    class _LayerTreeRoot:
+        def __init__(self, project):
+            self._project = project
+
+        def findLayers(self):
+            return [_LayerNode(layer) for layer in self._project._layers]
+
+        def findLayer(self, layer_id):
+            for layer in self._project._layers:
+                if layer.id() == layer_id:
+                    return _LayerNode(layer)
+            return None
+
+    class QgsProject:
+        _instance = None
+
+        def __init__(self):
+            self._layers = []
+            self._crs = QgsCoordinateReferenceSystem()
+            self._file = ""
+
+        @classmethod
+        def instance(cls):
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
+
+        def mapLayers(self):
+            return {layer.id(): layer for layer in self._layers}
+
+        def mapLayersByName(self, name):
+            return [layer for layer in self._layers if layer.name() == name]
+
+        def addMapLayer(self, layer):
+            self._layers.append(layer)
+            return layer
+
+        def removeAllMapLayers(self):
+            self._layers = []
+
+        def crs(self):
+            return self._crs
+
+        def fileName(self):
+            return self._file
+
+        def baseName(self):
+            return self._file.rsplit("/", 1)[-1].split(".")[0] if self._file else ""
+
+        def layerTreeRoot(self):
+            return _LayerTreeRoot(self)
+
+    class _Algorithm:
+        def __init__(self, alg_id, name, provider):
+            self._id, self._name, self._provider = alg_id, name, provider
+
+        def id(self):
+            return self._id
+
+        def displayName(self):
+            return self._name
+
+        def provider(self):
+            return self._provider
+
+        def group(self):
+            return ""
+
+    class _Provider:
+        def __init__(self, name):
+            self._name = name
+
+        def name(self):
+            return self._name
+
+        def isActive(self):
+            return True
+
+    class _Registry:
+        def __init__(self):
+            native = _Provider("QGIS (natif c++)")
+            self._algorithms = [
+                _Algorithm("native:buffer", "Tampon", native),
+                _Algorithm("native:clip", "Découper", native),
+            ]
+
+        def algorithms(self):
+            return list(self._algorithms)
+
+        def providers(self):
+            return [self._algorithms[0].provider()]
+
+        def algorithmById(self, alg_id):
+            return next((a for a in self._algorithms if a.id() == alg_id), None)
+
+    class QgsApplication:
+        _registry = None
+
+        @classmethod
+        def processingRegistry(cls):
+            if cls._registry is None:
+                cls._registry = _Registry()
+            return cls._registry
+
+    class QgsProcessingContext:
+        def setProject(self, project):
+            self.project = project
+
+    class QgsProcessingFeedback:
+        pass
+
+    for obj in (Qgis, QgsMessageLog, QgsRectangle, QgsCoordinateReferenceSystem, QgsWkbTypes,
+                QgsField, QgsFields, QgsMapLayer, QgsVectorLayer, QgsRasterLayer,
+                QgsFeatureRequest, QgsProject, QgsApplication, QgsProcessingContext,
+                QgsProcessingFeedback):
+        setattr(core, obj.__name__, obj)

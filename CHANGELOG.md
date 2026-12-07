@@ -2,6 +2,36 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.1.0] - 2026-12-07
+
+### Ajouté
+- **Mémoire de la conversation** : l'historique récent (nombre de messages réglable) est transmis à l'IA, qui garde le fil de l'échange.
+- **Contexte du projet automatique** (case « Contexte du projet ») : SCR, couches, géométries, champs, couche active, sélection, emprise et échelle de la carte ; entités d'exemple en option.
+- **Exécution du code PyQGIS proposé par l'IA** : bouton « ▶ Exécuter le code » sous chaque bloc Python, confirmation avec code modifiable et signalement des opérations sensibles, sortie et erreurs renvoyées dans la conversation, bouton « Demander une correction à l'IA ».
+- **Réponses en streaming** avec bouton **Arrêter** (la réponse partielle est conservée).
+- **Panneau ancrable** dans QGIS (par défaut) ou fenêtre séparée, raccourci **Ctrl+Alt+A**.
+- **Suggestions** : demandes prêtes à l'emploi (résumer le projet, vérifier les géométries, proposer une symbologie...).
+- Bouton **Régénérer** la dernière réponse ; rappel du dernier message avec la flèche haut.
+- Rendu **Markdown** des réponses (listes, tableaux, blocs de code), texte sélectionnable, copie des messages et du code.
+- Nouveaux fournisseurs : **OpenRouter**, **Ollama** et **LM Studio** (modèles locaux, sans clé API) ; préréglages d'URL par fournisseur.
+- Liste de modèles modifiable et bouton **Récupérer la liste** (interroge l'API du fournisseur).
+- Paramètres : délai d'attente, nouvelles tentatives, streaming, historique, contexte, exécution de code, mode d'affichage, instructions personnalisées avec aperçu de l'invite complète, valeurs par défaut.
+- Recherche dans les **outils de traitement** (avec identifiants d'algorithmes `native:...`).
+- Export des conversations en **Markdown**, import depuis le menu « ⋯ », titres de conversation automatiques.
+- Tests automatisés (client LLM, conversations, analyseur, exécution de code, interface) exécutés par GitHub Actions avant la construction du ZIP.
+
+### Corrigé
+- L'IA ne recevait ni l'historique ni le contexte du projet : chaque message était traité isolément.
+- Appels Anthropic invalides (en-tête `anthropic-version` manquant, invite système mal placée, température refusée par les modèles récents) et Gemini (authentification par en-tête `x-goog-api-key`, API `v1beta`).
+- Modèles OpenAI récents : utilisation de `max_completion_tokens` et adaptation automatique lorsqu'un paramètre est refusé.
+- « Tester la connexion » écrasait les paramètres enregistrés et bloquait l'interface.
+- La journalisation ne fonctionnait pas (`QgsMessageLog.getInstance()` n'existe pas) : messages visibles dans l'onglet « Assistant IA » du journal.
+- Compatibilité QGIS 4 : énumérations de géométrie et types de champs, `QAction`, `exec()`.
+- Le message de bienvenue était ajouté à chaque ouverture et envoyé à l'IA.
+- Onglets déplaçables désynchronisés de leurs conversations ; HTML des messages utilisateur interprété.
+- Sauvegarde des conversations atomique avec repli sur la copie de secours ; stockage toujours dans `~/.qgis_ai_assistant/conversations`.
+- Fermeture/déchargement du plugin pendant une requête.
+
 ## [1.0.0] - 2026-10-16
 
 ### Ajouté
