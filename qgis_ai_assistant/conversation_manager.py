@@ -32,6 +32,31 @@ MESSAGE_FORMATS = ("plain", "markdown", "html")
 MAX_IMPORT_BYTES = 20 * 1024 * 1024
 MAX_TITLE_LENGTH = 200
 
+#: Permissions des données locales : accessibles au seul utilisateur (sans effet
+#: notable sous Windows, où les droits du profil utilisateur s'appliquent)
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+
+def _make_private_dir(path):
+    """Créer le dossier (et ses parents) en accès réservé à l'utilisateur."""
+    os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
+    _chmod(path, PRIVATE_DIR_MODE)
+
+
+def _chmod(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _open_private(path):
+    """Ouvrir un fichier en écriture, créé avec des droits réservés à l'utilisateur."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    _chmod(path, PRIVATE_FILE_MODE)  # fichier préexistant
+    return os.fdopen(descriptor, 'w', encoding='utf-8')
+
 
 def _new_id(prefix):
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
@@ -319,7 +344,7 @@ class ConversationManager(QObject):
         self.conversations = []
         self.current_conversation = None
 
-        os.makedirs(self.storage_dir, exist_ok=True)
+        self._secure_storage()
         self._load_conversations()
 
         if not self.conversations:
@@ -484,17 +509,30 @@ class ConversationManager(QObject):
                 'conversations': [conv.to_dict() for conv in self.conversations],
                 'saved_at': datetime.now().isoformat()
             }
-            os.makedirs(self.storage_dir, exist_ok=True)
+            _make_private_dir(self.storage_dir)
             filepath = self.storage_file
             tmp_path = filepath + ".tmp"
-            with open(tmp_path, 'w', encoding='utf-8') as f:
+            with _open_private(tmp_path) as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             if os.path.exists(filepath):
-                shutil.copyfile(filepath,
-                                os.path.join(self.storage_dir, 'conversations_backup.json'))
+                backup = os.path.join(self.storage_dir, 'conversations_backup.json')
+                shutil.copyfile(filepath, backup)
+                _chmod(backup, PRIVATE_FILE_MODE)
             os.replace(tmp_path, filepath)
         except Exception as e:
             log(f"Erreur lors de la sauvegarde des conversations : {e}", "Critical")
+
+    def _secure_storage(self):
+        """Créer le dossier de stockage et restreindre les droits des fichiers existants."""
+        _make_private_dir(self.storage_dir)
+        default_root = os.path.dirname(self._get_default_storage_dir())
+        if os.path.dirname(os.path.abspath(self.storage_dir)) == os.path.abspath(default_root):
+            _chmod(default_root, PRIVATE_DIR_MODE)
+        for root, dirs, files in os.walk(self.storage_dir):
+            for name in dirs:
+                _chmod(os.path.join(root, name), PRIVATE_DIR_MODE)
+            for name in files:
+                _chmod(os.path.join(root, name), PRIVATE_FILE_MODE)
 
     def _load_conversations(self):
         """Charger les conversations (avec repli sur la copie de secours)."""
@@ -538,10 +576,10 @@ class ConversationManager(QObject):
             safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in conv.title)
             filepath = os.path.join(self.storage_dir, 'exports',
                                     f"{safe_title.strip() or 'conversation'}_{timestamp}.json")
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            _make_private_dir(os.path.dirname(filepath))
 
         try:
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with _open_private(filepath) as f:
                 if filepath.lower().endswith(('.md', '.markdown')):
                     f.write(conv.to_markdown())
                 else:

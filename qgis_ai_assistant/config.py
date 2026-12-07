@@ -47,6 +47,7 @@ DEFAULTS = {
     "context_max_layers": 50,
     "enable_code_execution": True,
     "confirm_code_execution": True,
+    "execution_timeout": 300,
     "display_mode": "dock",
 }
 

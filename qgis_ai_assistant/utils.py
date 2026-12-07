@@ -30,11 +30,13 @@ def log(message, level="Info"):
     """
     try:
         from qgis.core import QgsMessageLog
+        from .security import redact_secrets
+        text = redact_secrets(message)  # Jamais de clé API dans le journal
         qgis_level = _message_level(level)
         if qgis_level is None:
-            QgsMessageLog.logMessage(str(message), LOG_TAG)
+            QgsMessageLog.logMessage(text, LOG_TAG)
         else:
-            QgsMessageLog.logMessage(str(message), LOG_TAG, qgis_level)
+            QgsMessageLog.logMessage(text, LOG_TAG, qgis_level)
     except Exception:
         # La journalisation ne doit jamais interrompre le plugin
         pass

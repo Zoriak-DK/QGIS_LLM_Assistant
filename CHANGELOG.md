@@ -16,6 +16,15 @@ Toutes les modifications notables du plugin Assistant IA QGIS seront documentée
 - **Injection d'instructions par les données** : le contexte du projet et les sorties d'exécution sont délimités et présentés à l'IA comme des données, jamais comme des instructions ; noms de couches et de champs ramenés à une ligne de longueur bornée.
 - **Données transmises** : seul le nom du fichier du projet est envoyé (plus le chemin complet) ; l'infobulle « Contexte du projet » détaille ce qui est transmis.
 - **Import de conversations** : fichier considéré comme non fiable (structure validée, HTML affiché en texte brut, métadonnées filtrées, taille limitée à 20 Mo) ; le code d'une conversation importée ne peut pas être exécuté directement.
+- **Délai maximal d'exécution du code** (300 s par défaut, réglable) : une boucle infinie n'oblige plus à tuer QGIS.
+- **Taille des réponses limitée** à 10 Mo (réponses classiques, streaming, liste des modèles, messages d'erreur).
+- **Secrets masqués** dans le journal QGIS et les messages d'erreur (clés API, jetons, mots de passe).
+- **Conversations privées** : dossier et fichiers de conversation créés avec des droits réservés à l'utilisateur (700/600), droits des fichiers existants corrigés.
+- Nom du modèle Gemini encodé dans l'URL.
+
+### Maintenance
+- Suppression des modules inutilisés `http_client.py` et `resources.py`.
+- Intégration continue : dépendances de test figées (`requirements-test.txt`), jeton GitHub non conservé après le `checkout`, numéro de version validé et transmis par variable d'environnement.
 
 ## [1.1.0] - 2026-12-07
 

@@ -42,7 +42,6 @@ PACKAGE_DATA = {
     "qgis_ai_assistant": [
         "metadata.txt",
         "icons/*.svg",
-        "resources/*",
     ],
 }
 

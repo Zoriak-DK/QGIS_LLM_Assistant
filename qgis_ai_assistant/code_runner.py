@@ -10,6 +10,7 @@ import ast
 import contextlib
 import io
 import re
+import threading
 import time
 import traceback
 from dataclasses import dataclass
@@ -294,13 +295,67 @@ def check_syntax(code):
         return f"Erreur de syntaxe ligne {exc.lineno} : {exc.msg}"
 
 
-def execute_code(code, namespace=None):
+class ExecutionTimeout(BaseException):
+    """Levée dans le code exécuté lorsque le délai maximal est dépassé."""
+
+
+class _Watchdog:
+    """
+    Interrompt le thread courant après ``timeout`` secondes.
+
+    L'exception ``ExecutionTimeout`` est injectée dans le thread qui exécute le code
+    (``PyThreadState_SetAsyncExc``) : elle interrompt les boucles Python infinies, mais
+    pas un appel bloquant en code natif, interrompu seulement au retour en Python.
+    """
+
+    def __init__(self, timeout):
+        self.timeout = timeout
+        self.thread_id = threading.get_ident()
+        self.lock = threading.Lock()
+        self.done = False
+        self.fired = False
+        self.timer = threading.Timer(timeout, self._fire)
+        self.timer.daemon = True
+
+    @staticmethod
+    def available():
+        try:
+            import ctypes
+            return hasattr(ctypes, "pythonapi")
+        except ImportError:  # pragma: no cover
+            return False
+
+    def _set_async_exc(self, exception):
+        import ctypes
+        return ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(self.thread_id),
+            ctypes.py_object(exception) if exception is not None else ctypes.c_void_p(0))
+
+    def _fire(self):
+        with self.lock:
+            if not self.done:
+                self.fired = True
+                self._set_async_exc(ExecutionTimeout)
+
+    def start(self):
+        self.timer.start()
+
+    def stop(self):
+        self.timer.cancel()
+        with self.lock:
+            self.done = True
+            if self.fired:
+                self._set_async_exc(None)  # Retirer une exception pas encore levée
+
+
+def execute_code(code, namespace=None, timeout=None):
     """
     Exécuter du code Python en capturant sa sortie.
 
     Args:
         code: Code source.
         namespace: Dictionnaire des variables globales mises à disposition.
+        timeout: Délai maximal en secondes (None ou 0 : illimité).
 
     Returns:
         ExecutionResult.
@@ -309,14 +364,27 @@ def execute_code(code, namespace=None):
     globals_ns.update(namespace or {})
     stdout = io.StringIO()
     start = time.perf_counter()
+    watchdog = _Watchdog(timeout) if timeout and _Watchdog.available() else None
     try:
         compiled = compile(code, "<assistant-ia>", "exec")
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
-            exec(compiled, globals_ns)  # noqa: S102 - exécution confirmée par l'utilisateur
+            if watchdog is not None:
+                watchdog.start()
+            try:
+                exec(compiled, globals_ns)  # noqa: S102 - exécution confirmée
+            finally:
+                if watchdog is not None:
+                    watchdog.stop()
         return ExecutionResult(True, stdout.getvalue(), "", time.perf_counter() - start)
     except SyntaxError as exc:
         error = f"SyntaxError ligne {exc.lineno} : {exc.msg}\n{(exc.text or '').rstrip()}"
         return ExecutionResult(False, stdout.getvalue(), error, time.perf_counter() - start)
+    except ExecutionTimeout:
+        return ExecutionResult(
+            False, stdout.getvalue(),
+            f"Exécution interrompue : délai maximal de {timeout} s dépassé (modifiable dans "
+            "les paramètres, onglet « Contexte et code »).",
+            time.perf_counter() - start)
     except BaseException as exc:  # noqa: BLE001 - y compris SystemExit
         return ExecutionResult(False, stdout.getvalue(), _format_traceback(exc, code),
                                time.perf_counter() - start)

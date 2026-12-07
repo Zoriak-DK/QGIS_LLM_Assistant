@@ -1133,7 +1133,8 @@ class AIAssistantWidget(QWidget):
 
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            result = execute_code(code, self._execution_namespace())
+            timeout = self.prefs.get_int("execution_timeout", 0, 3600)
+            result = execute_code(code, self._execution_namespace(), timeout=timeout or None)
         finally:
             QGuiApplication.restoreOverrideCursor()
         try:

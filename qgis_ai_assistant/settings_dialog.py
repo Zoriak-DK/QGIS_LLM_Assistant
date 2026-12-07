@@ -269,6 +269,16 @@ class AISettingsDialog(QDialog):
             "opérations sensibles (fichiers, commandes système, réseau, imports...)."))
         form.addRow("", self.confirm_checkbox)
 
+        self.timeout_exec_input = QSpinBox()
+        self.timeout_exec_input.setRange(0, 3600)
+        self.timeout_exec_input.setSuffix(" s")
+        self.timeout_exec_input.setSpecialValueText(self.tr("illimité"))
+        self.timeout_exec_input.setToolTip(self.tr(
+            "Interrompt le code exécuté au-delà de ce délai (boucle infinie...). QGIS reste "
+            "bloqué pendant l'exécution ; un traitement en code natif n'est interrompu qu'à "
+            "son retour en Python. 0 = illimité."))
+        form.addRow(self.tr("Délai maximal d'exécution :"), self.timeout_exec_input)
+
         warning = QLabel(self.tr(
             "Le code s'exécute dans QGIS avec vos droits : relisez-le avant de l'exécuter. "
             "Les noms de couches, de champs ou les données d'un fichier peuvent contenir des "
@@ -316,6 +326,7 @@ class AISettingsDialog(QDialog):
         self.test_connection_button.clicked.connect(self._test_connection)
         self.preview_prompt_button.clicked.connect(self._preview_prompt)
         self.code_checkbox.toggled.connect(self.confirm_checkbox.setEnabled)
+        self.code_checkbox.toggled.connect(self.timeout_exec_input.setEnabled)
         self.confirm_checkbox.clicked.connect(self._on_confirm_clicked)
         self.api_url_input.textChanged.connect(self._update_url_warning)
         self.context_checkbox.toggled.connect(self._update_context_widgets)
@@ -365,6 +376,8 @@ class AISettingsDialog(QDialog):
         self.code_checkbox.setChecked(prefs.get_bool("enable_code_execution"))
         self.confirm_checkbox.setChecked(prefs.get_bool("confirm_code_execution"))
         self.confirm_checkbox.setEnabled(self.code_checkbox.isChecked())
+        self.timeout_exec_input.setEnabled(self.code_checkbox.isChecked())
+        self.timeout_exec_input.setValue(prefs.get_int("execution_timeout", 0, 3600))
         self._update_context_widgets()
 
         self.system_prompt_input.setPlainText(
@@ -390,6 +403,7 @@ class AISettingsDialog(QDialog):
             "context_max_layers": self.context_layers_input.value(),
             "enable_code_execution": self.code_checkbox.isChecked(),
             "confirm_code_execution": self.confirm_checkbox.isChecked(),
+            "execution_timeout": self.timeout_exec_input.value(),
             "system_prompt": self.system_prompt_input.toPlainText().strip(),
             "display_mode": self.display_combo.currentData(),
         }
@@ -422,6 +436,7 @@ class AISettingsDialog(QDialog):
         self.context_layers_input.setValue(DEFAULTS["context_max_layers"])
         self.code_checkbox.setChecked(DEFAULTS["enable_code_execution"])
         self.confirm_checkbox.setChecked(DEFAULTS["confirm_code_execution"])
+        self.timeout_exec_input.setValue(DEFAULTS["execution_timeout"])
         self.system_prompt_input.clear()
         self._select_data(self.display_combo, DEFAULTS["display_mode"])
         self._show_status(self.tr("Valeurs par défaut rétablies (non enregistrées)."), "info")

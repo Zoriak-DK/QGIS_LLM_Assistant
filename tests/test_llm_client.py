@@ -48,6 +48,13 @@ class FakeResponse:
         for line in self._lines:
             yield line.encode("utf-8")
 
+    def iter_content(self, chunk_size=1, decode_unicode=False):
+        data = ("\n".join(self._lines) + "\n") if self._lines else self.text
+        data = data.encode("utf-8")
+        size = getattr(self, "chunk", None) or chunk_size  # morceaux d'un flux réel
+        for start in range(0, len(data), size):
+            yield data[start:start + size]
+
     def __enter__(self):
         return self
 
@@ -400,3 +407,43 @@ def test_gemini_model_name_is_encoded_in_url():
                                api_url="https://generativelanguage.googleapis.com/v1beta",
                                model="gemini/../../x?alt=1"), HISTORY)
     assert "/../" not in req["url"] and "?" not in req["url"]
+
+
+def test_error_details_hide_secrets():
+    body = {"error": {"message": "Incorrect API key provided: sk-proj-ABCDEFGH12345678"}}
+    error = describe_http_error(FakeResponse(401, body))
+    assert "ABCDEFGH" not in str(error) and "sk-***" in str(error)
+    error = describe_http_error(FakeResponse(400, text="clé maison-9f8e7d6c refusée"),
+                                secrets=("maison-9f8e7d6c",))
+    assert "9f8e7d6c" not in str(error)
+
+
+def test_oversized_responses_are_refused(monkeypatch):
+    import qgis_ai_assistant.llm_client as llm
+    monkeypatch.setattr(llm, "MAX_RESPONSE_BYTES", 400)
+    big = {"choices": [{"message": {"content": "x" * 500}}]}
+    client = LLMClient(config(), FakeSession([FakeResponse(200, big)]))
+    with pytest.raises(LLMError, match="taille maximale"):
+        client.chat(HISTORY)
+
+    lines = [f'data: {{"choices": [{{"delta": {{"content": "morceau {i} "}}}}]}}'
+             for i in range(20)] + ["", "data: [DONE]"]
+    lines = [line for pair in zip(lines, [""] * len(lines)) for line in pair]
+    response = FakeResponse(200, lines=lines)
+    response.chunk = 64
+    client = LLMClient(config(), FakeSession([response]))
+    text = client.chat(HISTORY, stream=True)
+    assert text.startswith("morceau 0")
+    assert "Réponse tronquée" in text
+    assert "morceau 19" not in text
+
+
+def test_redact_secrets():
+    from qgis_ai_assistant.security import redact_secrets
+    assert redact_secrets("clé sk-ant-api03-abcdefgh123") == "clé sk-***"
+    assert "AIzaSy" not in redact_secrets("AIzaSyA1234567890abcdefghijk")
+    assert redact_secrets("Authorization: Bearer abc.def.ghi123").endswith("***")
+    assert redact_secrets('{"api_key": "monsecret123"}') == '{"api_key": "***"}'
+    assert redact_secrets("https://x/v1?key=XYZ12345&alt=sse") == "https://x/v1?key=***&alt=sse"
+    assert redact_secrets("1234 tokens utilisés") == "1234 tokens utilisés"
+    assert redact_secrets(None) == ""

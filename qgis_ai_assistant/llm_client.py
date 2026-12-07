@@ -23,6 +23,8 @@ from dataclasses import dataclass, field, replace
 
 import requests
 
+from .security import redact_secrets
+
 
 # ---------------------------------------------------------------------------
 # Fournisseurs
@@ -98,6 +100,11 @@ PROVIDERS = {
 }
 
 ANTHROPIC_VERSION = "2023-06-01"
+
+#: Taille maximale d'une réponse (protège la mémoire contre un serveur défaillant)
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+#: Taille maximale lue pour un message d'erreur
+MAX_ERROR_BYTES = 256 * 1024
 
 # Codes HTTP pour lesquels une nouvelle tentative a du sens
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
@@ -533,14 +540,55 @@ def _error_text(data):
     return str(detail) if detail else ""
 
 
-def describe_http_error(response):
-    """Construire une LLMError lisible à partir d'une réponse HTTP en erreur."""
+class _ResponseTooLarge(Exception):
+    """La réponse dépasse la taille maximale autorisée."""
+
+
+def _iter_limited(response, max_bytes):
+    """Itérer sur le corps de la réponse en refusant de dépasser ``max_bytes``."""
+    total = 0
+    for chunk in response.iter_content(chunk_size=8192):
+        if not chunk:
+            continue
+        if isinstance(chunk, str):
+            chunk = chunk.encode("utf-8")
+        total += len(chunk)
+        if total > max_bytes:
+            raise _ResponseTooLarge()
+        yield chunk
+
+
+def _read_limited(response, max_bytes):
+    return b"".join(_iter_limited(response, max_bytes))
+
+
+def _iter_lines_limited(response, max_bytes):
+    """Découper le corps en lignes, avec la même limite de taille totale."""
+    pending = b""
+    for chunk in _iter_limited(response, max_bytes):
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        yield from lines
+    if pending:
+        yield pending
+
+
+def describe_http_error(response, secrets=()):
+    """
+    Construire une LLMError lisible à partir d'une réponse HTTP en erreur.
+
+    Les secrets éventuellement renvoyés par le serveur sont masqués.
+    """
     status = response.status_code
     try:
-        body = response.json()
-        detail = _error_text(body)
+        text = _read_limited(response, MAX_ERROR_BYTES).decode("utf-8", errors="replace")
+    except _ResponseTooLarge:
+        text = ""
+    try:
+        detail = _error_text(json.loads(text))
     except ValueError:
-        detail = (response.text or "").strip()[:300]
+        detail = text.strip()[:300]
+    detail = redact_secrets(detail, secrets)
 
     hints = {
         400: "Requête refusée par l'API",
@@ -685,42 +733,58 @@ class LLMClient:
                 f"Délai d'attente dépassé ({config.timeout} s). Augmentez le délai "
                 "dans les paramètres ou réessayez.", status=-1)
         except requests.exceptions.SSLError as exc:
-            raise LLMError(f"Erreur SSL lors de la connexion à l'API : {exc}")
+            raise LLMError("Erreur SSL lors de la connexion à l'API : "
+                           + redact_secrets(exc, (config.api_key,)))
         except requests.exceptions.ConnectionError as exc:
             raise LLMError(
                 f"Impossible de joindre {config.base_url}. Vérifiez l'URL, votre "
                 f"connexion Internet ou le serveur local. ({exc.__class__.__name__})",
                 status=-1)
         except requests.exceptions.RequestException as exc:
-            raise LLMError(f"La requête a échoué : {exc}")
+            raise LLMError("La requête a échoué : " + redact_secrets(exc, (config.api_key,)))
 
+        secrets = (config.api_key,)
         with response:
             if 300 <= response.status_code < 400:
                 raise _redirect_error(response)
             if response.status_code >= 400:
-                raise describe_http_error(response)
+                raise describe_http_error(response, secrets)
 
             if not stream:
                 try:
-                    data = response.json()
+                    raw = _read_limited(response, MAX_RESPONSE_BYTES)
+                except _ResponseTooLarge:
+                    raise LLMError("La réponse de l'API dépasse la taille maximale autorisée "
+                                   f"({MAX_RESPONSE_BYTES // (1024 * 1024)} Mo).")
+                except requests.exceptions.RequestException as exc:
+                    raise LLMError("La lecture de la réponse a échoué : "
+                                   + redact_secrets(exc, secrets), status=-1)
+                text = raw.decode("utf-8", errors="replace")
+                try:
+                    data = json.loads(text)
                 except ValueError:
                     raise LLMError("Réponse JSON invalide de l'API.",
-                                   details=(response.text or "")[:500])
+                                   details=redact_secrets(text[:500], secrets))
                 return extract_text(config.api, data)
 
             chunks = []
             try:
-                for piece in iter_stream_text(config.api,
-                                              response.iter_lines(decode_unicode=False)):
+                for piece in iter_stream_text(
+                        config.api, _iter_lines_limited(response, MAX_RESPONSE_BYTES)):
                     if should_cancel():
                         raise LLMCancelled()
                     if piece:
                         chunks.append(piece)
                         if on_delta:
                             on_delta(piece)
+            except _ResponseTooLarge:
+                if not chunks:
+                    raise LLMError("La réponse de l'API dépasse la taille maximale autorisée.")
+                chunks.append("\n\n_[Réponse tronquée : taille maximale atteinte.]_")
             except requests.exceptions.RequestException as exc:
                 if not chunks:
-                    raise LLMError(f"Le flux de réponse a été interrompu : {exc}", status=-1)
+                    raise LLMError("Le flux de réponse a été interrompu : "
+                                   + redact_secrets(exc, secrets), status=-1)
                 chunks.append("\n\n_[Flux interrompu : réponse incomplète.]_")
             text = "".join(chunks).strip()
             if not text:
@@ -757,14 +821,18 @@ class LLMClient:
                                         params=params, timeout=min(30, cfg.timeout),
                                         allow_redirects=False)
         except requests.exceptions.RequestException as exc:
-            raise LLMError(f"Impossible de récupérer la liste des modèles : {exc}")
+            raise LLMError("Impossible de récupérer la liste des modèles : "
+                           + redact_secrets(exc, (cfg.api_key,)))
         with response:
             if 300 <= response.status_code < 400:
                 raise _redirect_error(response)
             if response.status_code >= 400:
-                raise describe_http_error(response)
+                raise describe_http_error(response, (cfg.api_key,))
             try:
-                data = response.json()
+                data = json.loads(_read_limited(response, MAX_RESPONSE_BYTES)
+                                  .decode("utf-8", errors="replace"))
+            except _ResponseTooLarge:
+                raise LLMError("La liste des modèles dépasse la taille maximale autorisée.")
             except ValueError:
                 raise LLMError("Réponse JSON invalide lors du listage des modèles.")
         return parse_model_list(cfg.api, data)

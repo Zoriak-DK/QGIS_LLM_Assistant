@@ -192,3 +192,18 @@ def test_plugin_settings_legacy_values(fake_settings):
     assert config.max_tokens == 2048
     assert config.system_prompt == "sys"
     assert "Google" in prefs.model_label()
+
+
+def test_execution_timeout_interrupts_infinite_loop():
+    import time
+    result = execute_code("i = 0\nwhile True:\n    i += 1", timeout=1)
+    assert not result.success
+    assert "délai maximal de 1 s" in result.error
+    assert result.duration < 5
+    ok = execute_code("print(6 * 7)", timeout=1)
+    assert ok.success and ok.output.strip() == "42"
+    time.sleep(1.3)  # aucune exception parasite après la fin de l'exécution
+    # Le code exécuté ne peut pas avaler l'interruption avec « except Exception »
+    caught = execute_code("while True:\n    try:\n        pass\n    except Exception:\n"
+                          "        pass", timeout=1)
+    assert not caught.success

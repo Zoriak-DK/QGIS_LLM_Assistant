@@ -172,3 +172,30 @@ def test_import_rejects_oversized_or_invalid_files(tmp_path, monkeypatch):
     assert manager.import_conversation(str(path)) is None
     path.write_text(json.dumps({"messages": "texte"}), encoding="utf-8")
     assert manager.import_conversation(str(path)) is None
+
+
+def test_storage_is_private(tmp_path):
+    import os
+    import stat
+    import sys
+    import pytest
+    if sys.platform.startswith("win"):
+        pytest.skip("droits POSIX")
+    storage = tmp_path / "conversations"
+    storage.mkdir(mode=0o755)
+    old = storage / "conversations_backup.json"
+    old.write_text("{}", encoding="utf-8")
+    os.chmod(old, 0o644)
+    manager = ConversationManager(storage_dir=str(storage))
+    manager.add_message_to_current("Bonjour", is_user=True)
+    manager.add_message_to_current("Salut", is_user=False)
+    export = manager.export_conversation(manager.current_conversation.id)
+
+    def mode(path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    assert mode(storage) == 0o700
+    assert mode(manager.storage_file) == 0o600
+    assert mode(old) == 0o600
+    assert mode(os.path.dirname(export)) == 0o700
+    assert mode(export) == 0o600

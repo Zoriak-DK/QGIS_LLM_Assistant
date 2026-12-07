@@ -1,0 +1,7 @@
+# Dépendances des tests, versions figées (utilisées par GitHub Actions).
+# Mettre à jour volontairement, après vérification, plutôt qu'automatiquement.
+requests==2.34.2
+pytest==9.1.1
+PyQt6==6.12.1
+PyQt6-Qt6==6.12.1
+PyQt6-sip==13.13.1

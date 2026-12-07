@@ -358,3 +358,19 @@ def test_unreadable_key_is_kept_when_saving(qapp, iface, fake_settings, auth_man
     dialog._save_settings()
     auth_manager.refuse = False
     assert PluginSettings(fake_settings).api_key() == "sk-gardee"
+
+
+def test_log_masks_secrets(qapp):
+    from qgis.core import QgsMessageLog
+    from qgis_ai_assistant.utils import log
+    log("Erreur : clé sk-proj-ABCDEFGH12345678 refusée", "Warning")
+    assert "ABCDEFGH" not in QgsMessageLog.messages[-1][1]
+
+
+def test_settings_dialog_saves_execution_timeout(qapp, iface, fake_settings):
+    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    dialog = AISettingsDialog(iface, fake_settings)
+    assert dialog.timeout_exec_input.value() == 300
+    dialog.timeout_exec_input.setValue(0)
+    dialog._save_settings()
+    assert fake_settings.values["execution_timeout"] == 0
