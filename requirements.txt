@@ -6,6 +6,7 @@ requests>=2.25.0
 # Remarque : Qt, PyQt et QGIS sont fournis par la distribution QGIS ;
 # ne les installez pas dans l'environnement de QGIS.
 
-# Pour les tests (hors QGIS, avec un module qgis factice basé sur PyQt6)
+# Pour les tests (hors QGIS, avec un module qgis factice basé sur PyQt6) :
+# voir requirements-test.txt (versions figées, utilisées par l'intégration continue)
 pytest>=7.0.0
 PyQt6>=6.5

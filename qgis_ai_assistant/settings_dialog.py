@@ -15,12 +15,12 @@ import threading
 from qgis.PyQt.QtCore import Qt, QCoreApplication, QObject, pyqtSignal
 from qgis.PyQt.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QTabWidget,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .config import DEFAULTS, PluginSettings
-from .llm_client import PROVIDERS, LLMClient, LLMConfig, LLMError
+from .llm_client import PROVIDERS, LLMClient, LLMConfig, LLMError, is_insecure_url
 from .prompts import build_system_prompt, clean_custom_instructions
 from .utils import plugin_icon
 
@@ -150,6 +150,19 @@ class AISettingsDialog(QDialog):
         key_row.addWidget(self.show_api_key_checkbox)
         form.addRow(self.tr("Clé API :"), key_row)
 
+        self.key_storage_label = QLabel()
+        self.key_storage_label.setWordWrap(True)
+        self.key_storage_label.setStyleSheet("color: #757575;")
+        form.addRow("", self.key_storage_label)
+
+        self.url_warning_label = QLabel(self.tr(
+            "⚠ Connexion non chiffrée (http://) vers un serveur distant : la clé API ne "
+            "sera pas envoyée et vos messages circuleront en clair. Utilisez https://."))
+        self.url_warning_label.setWordWrap(True)
+        self.url_warning_label.setStyleSheet("color: #b45309; font-weight: bold;")
+        self.url_warning_label.setVisible(False)
+        form.addRow("", self.url_warning_label)
+
         model_row = QHBoxLayout()
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
@@ -251,11 +264,26 @@ class AISettingsDialog(QDialog):
 
         self.confirm_checkbox = QCheckBox(self.tr(
             "Demander confirmation (et afficher le code) avant chaque exécution"))
+        self.confirm_checkbox.setToolTip(self.tr(
+            "Même désactivée, la confirmation reste demandée lorsque le code contient des "
+            "opérations sensibles (fichiers, commandes système, réseau, imports...)."))
         form.addRow("", self.confirm_checkbox)
+
+        self.timeout_exec_input = QSpinBox()
+        self.timeout_exec_input.setRange(0, 3600)
+        self.timeout_exec_input.setSuffix(" s")
+        self.timeout_exec_input.setSpecialValueText(self.tr("illimité"))
+        self.timeout_exec_input.setToolTip(self.tr(
+            "Interrompt le code exécuté au-delà de ce délai (boucle infinie...). QGIS reste "
+            "bloqué pendant l'exécution ; un traitement en code natif n'est interrompu qu'à "
+            "son retour en Python. 0 = illimité."))
+        form.addRow(self.tr("Délai maximal d'exécution :"), self.timeout_exec_input)
 
         warning = QLabel(self.tr(
             "Le code s'exécute dans QGIS avec vos droits : relisez-le avant de l'exécuter. "
-            "Désactiver la confirmation n'est pas recommandé."))
+            "Les noms de couches, de champs ou les données d'un fichier peuvent contenir des "
+            "instructions cachées destinées à l'IA : désactiver la confirmation n'est pas "
+            "recommandé."))
         warning.setWordWrap(True)
         warning.setStyleSheet("color: #b45309;")
         form.addRow("", warning)
@@ -298,6 +326,9 @@ class AISettingsDialog(QDialog):
         self.test_connection_button.clicked.connect(self._test_connection)
         self.preview_prompt_button.clicked.connect(self._preview_prompt)
         self.code_checkbox.toggled.connect(self.confirm_checkbox.setEnabled)
+        self.code_checkbox.toggled.connect(self.timeout_exec_input.setEnabled)
+        self.confirm_checkbox.clicked.connect(self._on_confirm_clicked)
+        self.api_url_input.textChanged.connect(self._update_url_warning)
         self.context_checkbox.toggled.connect(self._update_context_widgets)
         self.button_box.accepted.connect(self._save_settings)
         self.button_box.rejected.connect(self.reject)
@@ -310,7 +341,25 @@ class AISettingsDialog(QDialog):
         prefs = self.prefs
         self._select_data(self.provider_combo, prefs.provider)
         self.api_url_input.setText(prefs.api_url)
-        self.api_key_input.setText(prefs.get_str("api_key"))
+        self._loaded_api_key = prefs.api_key()
+        # Clé enregistrée mais illisible (mot de passe principal non saisi) : ne pas
+        # l'effacer si l'utilisateur enregistre sans en saisir une nouvelle
+        self._api_key_unreadable = not self._loaded_api_key and prefs.has_api_key()
+        self.api_key_input.setText(self._loaded_api_key)
+        if self._api_key_unreadable:
+            self.api_key_input.setPlaceholderText(self.tr(
+                "Clé enregistrée (non déchiffrée) — laisser vide pour la conserver"))
+        if prefs.api_key_is_encrypted():
+            self.key_storage_label.setText(self.tr(
+                "🔒 Clé stockée chiffrée dans la base d'authentification de QGIS."))
+        elif prefs.has_api_key():
+            self.key_storage_label.setText(self.tr(
+                "⚠ Clé stockée en clair (base d'authentification de QGIS indisponible)."))
+        else:
+            self.key_storage_label.setText(self.tr(
+                "La clé sera stockée chiffrée dans la base d'authentification de QGIS "
+                "(mot de passe principal)."))
+        self._update_url_warning()
         self._fill_models(prefs.provider, prefs.get_str("model_id"))
 
         self.temperature_input.setValue(prefs.get_float("temperature", 0.0, 2.0))
@@ -327,6 +376,8 @@ class AISettingsDialog(QDialog):
         self.code_checkbox.setChecked(prefs.get_bool("enable_code_execution"))
         self.confirm_checkbox.setChecked(prefs.get_bool("confirm_code_execution"))
         self.confirm_checkbox.setEnabled(self.code_checkbox.isChecked())
+        self.timeout_exec_input.setEnabled(self.code_checkbox.isChecked())
+        self.timeout_exec_input.setValue(prefs.get_int("execution_timeout", 0, 3600))
         self._update_context_widgets()
 
         self.system_prompt_input.setPlainText(
@@ -339,7 +390,6 @@ class AISettingsDialog(QDialog):
         values = {
             "provider": provider,
             "api_url": self.api_url_input.text().strip(),
-            "api_key": self.api_key_input.text().strip(),
             "model_id": self.model_combo.currentText().strip(),
             "temperature": round(self.temperature_input.value(), 2),
             "max_tokens": self.max_tokens_input.value(),
@@ -353,11 +403,21 @@ class AISettingsDialog(QDialog):
             "context_max_layers": self.context_layers_input.value(),
             "enable_code_execution": self.code_checkbox.isChecked(),
             "confirm_code_execution": self.confirm_checkbox.isChecked(),
+            "execution_timeout": self.timeout_exec_input.value(),
             "system_prompt": self.system_prompt_input.toPlainText().strip(),
             "display_mode": self.display_combo.currentData(),
         }
         for key, value in values.items():
             self.prefs.set(key, value)
+        api_key = self.api_key_input.text().strip()
+        key_changed = api_key != self._loaded_api_key
+        if key_changed and not (self._api_key_unreadable and not api_key):
+            encrypted = self.prefs.set_api_key(api_key)
+            if not encrypted:
+                QMessageBox.warning(self, self.tr("Clé API non chiffrée"), self.tr(
+                    "La base d'authentification de QGIS est indisponible (ou le mot de "
+                    "passe principal n'a pas été saisi) : la clé API a été enregistrée en "
+                    "clair dans les paramètres."))
         self.prefs.sync()
         self.settings_saved.emit()
         self.accept()
@@ -376,6 +436,7 @@ class AISettingsDialog(QDialog):
         self.context_layers_input.setValue(DEFAULTS["context_max_layers"])
         self.code_checkbox.setChecked(DEFAULTS["enable_code_execution"])
         self.confirm_checkbox.setChecked(DEFAULTS["confirm_code_execution"])
+        self.timeout_exec_input.setValue(DEFAULTS["execution_timeout"])
         self.system_prompt_input.clear()
         self._select_data(self.display_combo, DEFAULTS["display_mode"])
         self._show_status(self.tr("Valeurs par défaut rétablies (non enregistrées)."), "info")
@@ -426,6 +487,27 @@ class AISettingsDialog(QDialog):
             hints.append(self.tr("Tout service compatible avec l'API OpenAI "
                                  "(<code>/chat/completions</code>)."))
         self.provider_hint.setText("<br>".join(hints))
+
+    def _on_confirm_clicked(self, checked):
+        """Avertir avant de désactiver la confirmation d'exécution du code."""
+        if checked:
+            return
+        answer = QMessageBox.warning(
+            self, self.tr("Désactiver la confirmation ?"),
+            self.tr("Sans confirmation, le code proposé par l'IA s'exécutera dès le clic sur "
+                    "« Exécuter », sans que vous puissiez le relire.\n\n"
+                    "Une réponse de l'IA peut être manipulée par le contenu de vos données "
+                    "(noms de couches ou de champs, valeurs) pour proposer du code "
+                    "malveillant. La confirmation restera demandée pour le code contenant "
+                    "des opérations sensibles détectées, mais cette détection n'est pas "
+                    "infaillible.\n\nDésactiver quand même la confirmation ?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            self.confirm_checkbox.setChecked(True)
+
+    def _update_url_warning(self, *_args):
+        self.url_warning_label.setVisible(is_insecure_url(self.api_url_input.text()))
 
     def _update_context_widgets(self):
         enabled = self.context_checkbox.isChecked()

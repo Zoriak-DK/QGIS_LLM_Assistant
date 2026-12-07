@@ -25,6 +25,37 @@ from .utils import log
 #: - "info" : information locale (analyse du projet, liste d'outils), non transmise ;
 #: - "error" : message d'erreur, non transmis.
 CONTEXT_KINDS = ("chat", "execution")
+MESSAGE_KINDS = ("chat", "execution", "info", "error")
+MESSAGE_FORMATS = ("plain", "markdown", "html")
+
+#: Taille maximale d'un fichier de conversation importé
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+MAX_TITLE_LENGTH = 200
+
+#: Permissions des données locales : accessibles au seul utilisateur (sans effet
+#: notable sous Windows, où les droits du profil utilisateur s'appliquent)
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+
+
+def _make_private_dir(path):
+    """Créer le dossier (et ses parents) en accès réservé à l'utilisateur."""
+    os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
+    _chmod(path, PRIVATE_DIR_MODE)
+
+
+def _chmod(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _open_private(path):
+    """Ouvrir un fichier en écriture, créé avec des droits réservés à l'utilisateur."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    _chmod(path, PRIVATE_FILE_MODE)  # fichier préexistant
+    return os.fdopen(descriptor, 'w', encoding='utf-8')
 
 
 def _new_id(prefix):
@@ -197,32 +228,85 @@ class Conversation:
         return "\n".join(lines)
 
     @classmethod
-    def from_dict(cls, data):
-        """Créer une conversation à partir d'un dictionnaire."""
-        conv = cls(data.get('id'), data.get('title') or "Conversation")
+    def from_dict(cls, data, imported=False):
+        """
+        Créer une conversation à partir d'un dictionnaire.
+
+        Args:
+            data: Dictionnaire (fichier de sauvegarde ou d'export).
+            imported: True pour un fichier importé, considéré comme non fiable :
+                le HTML est affiché en texte brut, les métadonnées sont réduites au
+                strict nécessaire et le code ne pourra pas être exécuté directement.
+
+        Raises:
+            ValueError: si la structure n'est pas celle d'une conversation.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("format de conversation invalide")
+        raw_messages = data.get('messages', [])
+        if not isinstance(raw_messages, list):
+            raise ValueError("liste de messages invalide")
+
+        title = data.get('title')
+        title = str(title)[:MAX_TITLE_LENGTH] if title else "Conversation"
+        conv_id = data.get('id')
+        conv_id = conv_id if isinstance(conv_id, str) and conv_id and not imported else None
+        conv = cls(conv_id, title)
         conv.created_at = _parse_datetime(data.get('created_at'))
         conv.updated_at = _parse_datetime(data.get('updated_at'))
-        conv.is_active = bool(data.get('is_active', False))
+        conv.is_active = bool(data.get('is_active', False)) and not imported
 
-        for msg_data in data.get('messages', []):
-            is_user = bool(msg_data.get('is_user', False))
-            content = msg_data.get('content') or ''
-            fmt = msg_data.get('format') or _guess_format(content, is_user)
-            kind = msg_data.get('kind')
-            if not kind:
-                # Anciennes versions : les messages HTML étaient des messages d'interface
-                kind = 'info' if fmt == 'html' else 'chat'
-            conv.messages.append({
-                'id': msg_data.get('id') or _new_id("msg"),
-                'content': content,
-                'is_user': is_user,
-                'timestamp': _parse_datetime(msg_data.get('timestamp')),
-                'role': msg_data.get('role') or ('user' if is_user else 'assistant'),
-                'kind': kind,
-                'format': fmt,
-                'meta': msg_data.get('meta') or {},
-            })
+        for msg_data in raw_messages:
+            if not isinstance(msg_data, dict):
+                continue
+            message = cls._message_from_dict(msg_data, imported)
+            if message is not None:
+                conv.messages.append(message)
         return conv
+
+    @staticmethod
+    def _message_from_dict(msg_data, imported):
+        is_user = bool(msg_data.get('is_user', False))
+        content = msg_data.get('content')
+        if content is None:
+            content = ''
+        elif not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False) if imported else str(content)
+
+        fmt = msg_data.get('format')
+        if fmt not in MESSAGE_FORMATS:
+            fmt = _guess_format(content, is_user)
+        kind = msg_data.get('kind')
+        if kind not in MESSAGE_KINDS:
+            # Anciennes versions : les messages HTML étaient des messages d'interface
+            kind = 'info' if fmt == 'html' else 'chat'
+
+        meta = msg_data.get('meta')
+        meta = meta if isinstance(meta, dict) else {}
+        msg_id = msg_data.get('id')
+        if imported:
+            if fmt == 'html':
+                fmt = 'plain'  # Jamais de HTML arbitraire venant d'un fichier externe
+            safe_meta = {'imported': True}
+            if kind == 'execution':
+                if isinstance(meta.get('code'), str):
+                    safe_meta['code'] = meta['code']
+                safe_meta['success'] = bool(meta.get('success', True))
+            meta = safe_meta
+            msg_id = None
+        if not isinstance(msg_id, str) or not msg_id:
+            msg_id = _new_id("msg")
+
+        return {
+            'id': msg_id,
+            'content': content,
+            'is_user': is_user,
+            'timestamp': _parse_datetime(msg_data.get('timestamp')),
+            'role': 'user' if is_user else 'assistant',
+            'kind': kind,
+            'format': fmt,
+            'meta': meta,
+        }
 
 
 class ConversationManager(QObject):
@@ -260,7 +344,7 @@ class ConversationManager(QObject):
         self.conversations = []
         self.current_conversation = None
 
-        os.makedirs(self.storage_dir, exist_ok=True)
+        self._secure_storage()
         self._load_conversations()
 
         if not self.conversations:
@@ -425,17 +509,30 @@ class ConversationManager(QObject):
                 'conversations': [conv.to_dict() for conv in self.conversations],
                 'saved_at': datetime.now().isoformat()
             }
-            os.makedirs(self.storage_dir, exist_ok=True)
+            _make_private_dir(self.storage_dir)
             filepath = self.storage_file
             tmp_path = filepath + ".tmp"
-            with open(tmp_path, 'w', encoding='utf-8') as f:
+            with _open_private(tmp_path) as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             if os.path.exists(filepath):
-                shutil.copyfile(filepath,
-                                os.path.join(self.storage_dir, 'conversations_backup.json'))
+                backup = os.path.join(self.storage_dir, 'conversations_backup.json')
+                shutil.copyfile(filepath, backup)
+                _chmod(backup, PRIVATE_FILE_MODE)
             os.replace(tmp_path, filepath)
         except Exception as e:
             log(f"Erreur lors de la sauvegarde des conversations : {e}", "Critical")
+
+    def _secure_storage(self):
+        """Créer le dossier de stockage et restreindre les droits des fichiers existants."""
+        _make_private_dir(self.storage_dir)
+        default_root = os.path.dirname(self._get_default_storage_dir())
+        if os.path.dirname(os.path.abspath(self.storage_dir)) == os.path.abspath(default_root):
+            _chmod(default_root, PRIVATE_DIR_MODE)
+        for root, dirs, files in os.walk(self.storage_dir):
+            for name in dirs:
+                _chmod(os.path.join(root, name), PRIVATE_DIR_MODE)
+            for name in files:
+                _chmod(os.path.join(root, name), PRIVATE_FILE_MODE)
 
     def _load_conversations(self):
         """Charger les conversations (avec repli sur la copie de secours)."""
@@ -479,10 +576,10 @@ class ConversationManager(QObject):
             safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in conv.title)
             filepath = os.path.join(self.storage_dir, 'exports',
                                     f"{safe_title.strip() or 'conversation'}_{timestamp}.json")
-            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+            _make_private_dir(os.path.dirname(filepath))
 
         try:
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with _open_private(filepath) as f:
                 if filepath.lower().endswith(('.md', '.markdown')):
                     f.write(conv.to_markdown())
                 else:
@@ -502,15 +599,18 @@ class ConversationManager(QObject):
             La conversation importée (devenue active) ou None en cas d'échec.
         """
         try:
+            if os.path.getsize(filepath) > MAX_IMPORT_BYTES:
+                raise ValueError("fichier trop volumineux (plus de {} Mo)".format(
+                    MAX_IMPORT_BYTES // (1024 * 1024)))
             with open(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            conv = Conversation.from_dict(data.get('conversation', data))
+            if isinstance(data, dict) and isinstance(data.get('conversation'), dict):
+                data = data['conversation']
+            conv = Conversation.from_dict(data, imported=True)
         except Exception as e:
             log(f"Erreur lors de l'import de la conversation : {e}", "Critical")
             return None
 
-        if self.get_conversation(conv.id):
-            conv.id = _new_id("conv")
         if self.current_conversation:
             self.current_conversation.is_active = False
         conv.is_active = True

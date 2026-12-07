@@ -1,13 +1,16 @@
 """Tests du client LLM multi-fournisseurs (sans réseau)."""
 
+import http.server
 import json
+import threading
 
 import pytest
 import requests
 
 from qgis_ai_assistant.llm_client import (
     LLMCancelled, LLMClient, LLMConfig, LLMError, build_request, describe_http_error,
-    detect_provider, extract_text, iter_stream_text, normalize_messages, parse_model_list,
+    detect_provider, extract_text, is_insecure_url, is_local_url, iter_stream_text,
+    normalize_messages, parse_model_list,
 )
 
 
@@ -29,8 +32,9 @@ HISTORY = [
 
 
 class FakeResponse:
-    def __init__(self, status=200, payload=None, lines=None, text=""):
+    def __init__(self, status=200, payload=None, lines=None, text="", headers=None):
         self.status_code = status
+        self.headers = headers or {}
         self._payload = payload
         self._lines = lines or []
         self.text = text or (json.dumps(payload) if payload is not None else "")
@@ -43,6 +47,13 @@ class FakeResponse:
     def iter_lines(self, decode_unicode=False):
         for line in self._lines:
             yield line.encode("utf-8")
+
+    def iter_content(self, chunk_size=1, decode_unicode=False):
+        data = ("\n".join(self._lines) + "\n") if self._lines else self.text
+        data = data.encode("utf-8")
+        size = getattr(self, "chunk", None) or chunk_size  # morceaux d'un flux réel
+        for start in range(0, len(data), size):
+            yield data[start:start + size]
 
     def __enter__(self):
         return self
@@ -258,7 +269,7 @@ def test_client_retries_without_rejected_temperature():
     rejected = FakeResponse(400, {"error": {"message": "Unsupported parameter: 'temperature'"}})
     ok = FakeResponse(200, {"choices": [{"message": {"content": "OK"}}]})
     session = FakeSession([rejected, ok])
-    client = LLMClient(config(provider="custom", api_url="http://x/v1"), session)
+    client = LLMClient(config(provider="custom", api_url="https://x/v1"), session)
     assert client.chat([{"role": "user", "content": "x"}]) == "OK"
     assert "temperature" in session.calls[0][1]["json"]
     assert "temperature" not in session.calls[1][1]["json"]
@@ -290,3 +301,149 @@ def test_client_cancel_during_stream():
             [{"role": "user", "content": "x"}], stream=True, on_delta=received.append,
             should_cancel=lambda: bool(received))
     assert received == ["A"]
+
+
+# -- Sécurité ------------------------------------------------------------------
+
+@pytest.mark.parametrize("url, local", [
+    ("http://localhost:11434/v1", True),
+    ("http://127.0.0.1:1234/v1", True),
+    ("http://[::1]:8000/v1", True),
+    ("http://192.168.1.20:8000/v1", True),
+    ("http://serveur.local/v1", True),
+    ("http://api.example.com/v1", False),
+    ("http://8.8.8.8/v1", False),
+    ("", False),
+])
+def test_is_local_url(url, local):
+    assert is_local_url(url) is local
+
+
+def test_key_is_never_sent_in_clear_to_remote_host():
+    assert is_insecure_url("http://api.example.com/v1")
+    assert not is_insecure_url("https://api.example.com/v1")
+    assert not is_insecure_url("http://localhost:11434/v1")
+    session = FakeSession([])
+    with pytest.raises(LLMError, match="en clair"):
+        LLMClient(config(provider="custom", api_url="http://api.example.com/v1"),
+                  session).chat(HISTORY)
+    with pytest.raises(LLMError, match="en clair"):
+        LLMClient(config(provider="custom", api_url="http://api.example.com/v1"),
+                  session).list_models()
+    assert session.calls == []
+    # Sans clé, un serveur HTTP distant reste utilisable
+    session = FakeSession([FakeResponse(200, {"choices": [{"message": {"content": "OK"}}]})])
+    client = LLMClient(config(provider="custom", api_url="http://api.example.com/v1",
+                              api_key=""), session)
+    assert client.chat(HISTORY) == "OK"
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_redirects_are_refused(status):
+    redirect = FakeResponse(status, headers={"Location": "https://ailleurs.example/v1"})
+    session = FakeSession([redirect, FakeResponse(status)])
+    client = LLMClient(config(provider="anthropic", api_url="https://api.anthropic.com/v1",
+                              model="claude-sonnet-5-5"), session)
+    with pytest.raises(LLMError, match="redirection") as info:
+        client.chat(HISTORY)
+    assert "ailleurs.example" in str(info.value)
+    assert session.calls[0][1]["allow_redirects"] is False
+    with pytest.raises(LLMError, match="redirection"):
+        client.list_models()
+    assert session.calls[1][1]["allow_redirects"] is False
+
+
+def test_api_key_headers_do_not_leak_through_real_redirect():
+    """Vérification de bout en bout avec deux serveurs HTTP locaux."""
+    received = {}
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.update(self.headers)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+    target_url = f"http://127.0.0.1:{target.server_port}/vol"
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(307)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    redirector = http.server.HTTPServer(("localhost", 0), Redirector)
+    for server in (target, redirector):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        session = requests.Session()
+        session.trust_env = False  # pas de proxy pour les adresses locales
+        cfg = config(provider="google", api_url=f"http://localhost:{redirector.server_port}/v1",
+                     model="gemini-2.5-flash", api_key="SECRET-G")
+        with pytest.raises(LLMError, match="redirection"):
+            LLMClient(cfg, session).chat(HISTORY)
+        with pytest.raises(LLMError, match="redirection"):
+            LLMClient(cfg, session).list_models()
+    finally:
+        target.shutdown()
+        redirector.shutdown()
+    assert received == {}
+
+
+def test_gemini_model_name_is_encoded_in_url():
+    req = build_request(config(provider="google",
+                               api_url="https://generativelanguage.googleapis.com/v1beta",
+                               model="gemini/../../x?alt=1"), HISTORY)
+    assert "/../" not in req["url"] and "?" not in req["url"]
+
+
+def test_error_details_hide_secrets():
+    body = {"error": {"message": "Incorrect API key provided: sk-proj-ABCDEFGH12345678"}}
+    error = describe_http_error(FakeResponse(401, body))
+    assert "ABCDEFGH" not in str(error) and "sk-***" in str(error)
+    error = describe_http_error(FakeResponse(400, text="clé maison-9f8e7d6c refusée"),
+                                secrets=("maison-9f8e7d6c",))
+    assert "9f8e7d6c" not in str(error)
+
+
+def test_oversized_responses_are_refused(monkeypatch):
+    import qgis_ai_assistant.llm_client as llm
+    monkeypatch.setattr(llm, "MAX_RESPONSE_BYTES", 400)
+    big = {"choices": [{"message": {"content": "x" * 500}}]}
+    client = LLMClient(config(), FakeSession([FakeResponse(200, big)]))
+    with pytest.raises(LLMError, match="taille maximale"):
+        client.chat(HISTORY)
+
+    lines = [f'data: {{"choices": [{{"delta": {{"content": "morceau {i} "}}}}]}}'
+             for i in range(20)] + ["", "data: [DONE]"]
+    lines = [line for pair in zip(lines, [""] * len(lines)) for line in pair]
+    response = FakeResponse(200, lines=lines)
+    response.chunk = 64
+    client = LLMClient(config(), FakeSession([response]))
+    text = client.chat(HISTORY, stream=True)
+    assert text.startswith("morceau 0")
+    assert "Réponse tronquée" in text
+    assert "morceau 19" not in text
+
+
+def test_redact_secrets():
+    from qgis_ai_assistant.security import redact_secrets
+    assert redact_secrets("clé sk-ant-api03-abcdefgh123") == "clé sk-***"
+    assert "AIzaSy" not in redact_secrets("AIzaSyA1234567890abcdefghijk")
+    assert redact_secrets("Authorization: Bearer abc.def.ghi123").endswith("***")
+    assert redact_secrets('{"api_key": "monsecret123"}') == '{"api_key": "***"}'
+    assert redact_secrets("https://x/v1?key=XYZ12345&alt=sse") == "https://x/v1?key=***&alt=sse"
+    assert redact_secrets("1234 tokens utilisés") == "1234 tokens utilisés"
+    assert redact_secrets(None) == ""

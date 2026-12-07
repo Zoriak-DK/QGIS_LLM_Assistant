@@ -214,9 +214,10 @@ def test_plugin_lifecycle(qapp, iface, fake_settings, monkeypatch):
 def test_code_confirm_dialog_shows_risks_and_allows_editing(qapp):
     from qgis.PyQt.QtWidgets import QLabel
     from qgis_ai_assistant.main_dialog import CodeConfirmDialog
-    dialog = CodeConfirmDialog("import os\nos.remove('a.shp')", ["suppression de fichiers"])
+    dialog = CodeConfirmDialog("import os\nos.remove('a.shp')",
+                               ["accès ou modification de fichiers"])
     texts = " ".join(label.text() for label in dialog.findChildren(QLabel))
-    assert "suppression de fichiers" in texts
+    assert "accès ou modification de fichiers" in texts
     dialog.editor.setPlainText("print('modifié')")
     assert dialog.code() == "print('modifié')"
 
@@ -226,3 +227,150 @@ def test_markdown_rendering_wraps_code_blocks(qapp):
     html = markdown_to_html("Texte\n\n```python\nprint(1)\n```")
     assert "white-space:pre-wrap" in html
     assert "print(1)" in html
+
+
+# -- Sécurité ------------------------------------------------------------------
+
+def test_markdown_rendering_drops_images(qapp):
+    from qgis_ai_assistant.main_dialog import markdown_to_html, strip_images
+    html = markdown_to_html("Voir ![carte](file://serveur/partage/a.png) ici")
+    assert "<img" not in html
+    assert "[carte]" in html
+    assert strip_images("<p><IMG SRC='//10.0.0.1/x.png'></p>") == "<p>[image]</p>"
+
+
+def test_links_are_filtered_and_confirmed(qapp, monkeypatch):
+    from qgis.PyQt.QtGui import QDesktopServices
+    from qgis.PyQt.QtWidgets import QMessageBox
+    from qgis_ai_assistant import main_dialog
+    opened, warnings = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    answers = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: answers.pop(0))
+
+    for url in ("file:///C:/Windows/System32/calc.exe", "\\\\serveur\\partage\\x",
+                "javascript:alert(1)", "smb://serveur/partage"):
+        assert main_dialog.open_link_safely(url) is False
+    assert len(warnings) == 4 and opened == []
+
+    answers.append(QMessageBox.StandardButton.No)
+    assert main_dialog.open_link_safely("https://qgis.org") is False
+    answers.append(QMessageBox.StandardButton.Yes)
+    assert main_dialog.open_link_safely("https://qgis.org/doc") is True
+    assert [u.toString() for u in opened] == ["https://qgis.org/doc"]
+
+
+def test_message_links_do_not_open_automatically(qapp, widget):
+    conv = widget.conversation_manager.current_conversation
+    widget.conversation_manager.add_message(conv.id, "[lien](file:///etc/passwd)",
+                                            is_user=False, fmt="markdown")
+    bubble = widget.current_view()._bubbles[conv.messages[-1]["id"]]
+    assert not bubble.body.openExternalLinks()
+
+
+def test_confirm_dialog_defaults_to_cancel(qapp):
+    from qgis_ai_assistant.main_dialog import CodeConfirmDialog
+    dialog = CodeConfirmDialog("print(1)", [])
+    assert dialog.cancel_button.isDefault()
+    assert not dialog.run_button.isDefault()
+
+
+def test_risky_code_always_requires_confirmation(qapp, widget, monkeypatch):
+    from qgis_ai_assistant import main_dialog
+    shown = []
+
+    def fake_exec(self):
+        shown.append(self)
+        return 0  # L'utilisateur annule
+
+    monkeypatch.setattr(main_dialog.CodeConfirmDialog, "exec", fake_exec)
+    conv = widget.conversation_manager.current_conversation
+    assert widget.prefs.get_bool("confirm_code_execution") is False
+    widget.run_code("import subprocess\nprint('non')")
+    assert len(shown) == 1
+    assert conv.messages == []  # rien n'a été exécuté
+    widget.run_code("print('sans risque')")
+    assert len(shown) == 1 and conv.messages[-1]["kind"] == "execution"
+
+
+def test_imported_code_cannot_be_run(qapp, widget, tmp_path):
+    import json
+    path = tmp_path / "conv.json"
+    path.write_text(json.dumps({"conversation": {"title": "Importée", "messages": [
+        {"content": "Voici :\n```python\nprint(1)\n```", "is_user": False,
+         "format": "markdown", "kind": "chat"}]}}), encoding="utf-8")
+    conv = widget.conversation_manager.import_conversation(str(path))
+    view = widget._views[conv.id]
+    widget.tabs.setCurrentWidget(view)
+    qapp.processEvents()
+    bubble = view._bubbles[conv.messages[0]["id"]]
+    texts = [bubble.actions_layout.itemAt(i).widget().text()
+             for i in range(bubble.actions_layout.count())
+             if bubble.actions_layout.itemAt(i).widget()]
+    assert "▶ Exécuter le code" not in texts
+    assert "Copier le code" in texts
+
+
+def test_settings_dialog_encrypts_key_and_warns_on_http(qapp, iface, fake_settings,
+                                                         auth_manager):
+    from qgis_ai_assistant.config import AUTHCFG_SETTING
+    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    dialog = AISettingsDialog(iface, fake_settings)
+    dialog.show()
+    dialog.api_url_input.setText("http://api.example.com/v1")
+    assert dialog.url_warning_label.isVisibleTo(dialog)
+    dialog.api_url_input.setText("http://localhost:11434/v1")
+    assert not dialog.url_warning_label.isVisibleTo(dialog)
+    dialog.api_key_input.setText("sk-chiffree")
+    dialog._save_settings()
+    assert "api_key" not in fake_settings.values
+    assert auth_manager.configs[fake_settings.values[AUTHCFG_SETTING]]["password"] \
+        == "sk-chiffree"
+
+    reopened = AISettingsDialog(iface, fake_settings)
+    assert reopened.api_key_input.text() == "sk-chiffree"
+    assert "chiffrée" in reopened.key_storage_label.text()
+
+
+def test_disabling_confirmation_asks_for_acknowledgement(qapp, iface, fake_settings,
+                                                         monkeypatch):
+    from qgis.PyQt.QtWidgets import QMessageBox
+    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    dialog = AISettingsDialog(iface, fake_settings)
+    monkeypatch.setattr(QMessageBox, "warning",
+                        lambda *a, **k: QMessageBox.StandardButton.No)
+    dialog.confirm_checkbox.click()
+    assert dialog.confirm_checkbox.isChecked()
+    monkeypatch.setattr(QMessageBox, "warning",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    dialog.confirm_checkbox.click()
+    assert not dialog.confirm_checkbox.isChecked()
+
+
+def test_unreadable_key_is_kept_when_saving(qapp, iface, fake_settings, auth_manager):
+    from qgis_ai_assistant.config import PluginSettings
+    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    PluginSettings(fake_settings).set_api_key("sk-gardee")
+    auth_manager.refuse = True  # mot de passe principal non saisi
+    dialog = AISettingsDialog(iface, fake_settings)
+    assert dialog.api_key_input.text() == ""
+    dialog._save_settings()
+    auth_manager.refuse = False
+    assert PluginSettings(fake_settings).api_key() == "sk-gardee"
+
+
+def test_log_masks_secrets(qapp):
+    from qgis.core import QgsMessageLog
+    from qgis_ai_assistant.utils import log
+    log("Erreur : clé sk-proj-ABCDEFGH12345678 refusée", "Warning")
+    assert "ABCDEFGH" not in QgsMessageLog.messages[-1][1]
+
+
+def test_settings_dialog_saves_execution_timeout(qapp, iface, fake_settings):
+    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    dialog = AISettingsDialog(iface, fake_settings)
+    assert dialog.timeout_exec_input.value() == 300
+    dialog.timeout_exec_input.setValue(0)
+    dialog._save_settings()
+    assert fake_settings.values["execution_timeout"] == 0

@@ -34,6 +34,20 @@ def isolated_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def auth_manager():
+    """Base d'authentification factice, remise à zéro pour chaque test."""
+    try:
+        from qgis.core import QgsApplication
+        manager = QgsApplication.authManager()
+    except Exception:  # noqa: BLE001
+        yield None
+        return
+    if hasattr(manager, "reset"):
+        manager.reset()
+    yield manager
+
+
 class FakeSettings:
     """Doublure de QSettings stockant les valeurs en mémoire."""
 
@@ -45,6 +59,9 @@ class FakeSettings:
 
     def setValue(self, key, value):
         self.values[key] = value
+
+    def remove(self, key):
+        self.values.pop(key, None)
 
     def sync(self):
         pass

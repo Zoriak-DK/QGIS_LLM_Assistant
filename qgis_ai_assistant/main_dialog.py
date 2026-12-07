@@ -8,12 +8,13 @@ Ce module fournit :
 - ``AIAssistantDockWidget`` : un panneau ancrable dans la fenêtre principale de QGIS.
 """
 
+import html as html_lib
 import re
 import threading
 from datetime import datetime
 
-from qgis.PyQt.QtCore import Qt, QObject, QThread, QTimer, pyqtSignal, QCoreApplication
-from qgis.PyQt.QtGui import QFont, QGuiApplication, QTextDocument, QTextOption
+from qgis.PyQt.QtCore import Qt, QObject, QThread, QTimer, QUrl, pyqtSignal, QCoreApplication
+from qgis.PyQt.QtGui import QDesktopServices, QFont, QGuiApplication, QTextDocument, QTextOption
 from qgis.PyQt.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFrame,
     QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -42,6 +43,60 @@ MESSAGE_STYLES = {
 }
 
 
+#: Schémas de liens que l'on accepte d'ouvrir (après confirmation)
+SAFE_LINK_SCHEMES = ("http", "https")
+
+_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_ALT_RE = re.compile(r"""\balt\s*=\s*(["'])(.*?)\1""", re.IGNORECASE | re.DOTALL)
+
+
+def strip_images(html):
+    """
+    Remplacer les balises ``<img>`` par leur texte alternatif.
+
+    Les images des réponses ne sont jamais chargées : une image pointant vers un
+    partage réseau (``file://serveur/partage``) déclencherait sous Windows une
+    authentification automatique et la fuite de l'empreinte du mot de passe.
+    """
+    def replace(match):
+        alt = _ALT_RE.search(match.group(0))
+        label = alt.group(2) if alt and alt.group(2) else "image"
+        return f"[{label}]"
+    return _IMG_TAG_RE.sub(replace, html or "")
+
+
+def open_link_safely(url, parent=None):
+    """
+    Ouvrir un lien d'une réponse de l'IA, uniquement en http(s) et après confirmation.
+
+    Les autres schémas (``file:``, chemins réseau, ``javascript:``...) sont refusés :
+    ils pourraient lancer un programme local ou divulguer des identifiants.
+
+    Returns:
+        True si le lien a été ouvert.
+    """
+    qurl = QUrl(url)
+    scheme = qurl.scheme().lower()
+    if scheme not in SAFE_LINK_SCHEMES or not qurl.host():
+        QMessageBox.warning(
+            parent, QCoreApplication.translate("AIAssistant", "Lien bloqué"),
+            QCoreApplication.translate(
+                "AIAssistant",
+                "Par sécurité, seuls les liens web (http/https) peuvent être ouverts "
+                "depuis l'assistant.\n\nLien refusé : {}").format(url))
+        return False
+    answer = QMessageBox.question(
+        parent, QCoreApplication.translate("AIAssistant", "Ouvrir le lien ?"),
+        QCoreApplication.translate(
+            "AIAssistant", "Ouvrir ce lien dans votre navigateur ?\n\n{}").format(
+                qurl.toString()),
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No)
+    if answer != QMessageBox.StandardButton.Yes:
+        return False
+    return bool(QDesktopServices.openUrl(qurl))
+
+
 def markdown_to_html(text):
     """
     Convertir du Markdown en HTML affichable par un QLabel.
@@ -53,6 +108,7 @@ def markdown_to_html(text):
     document.setMarkdown(text or "")
     html = document.toHtml()
     html = re.sub(r'<body style="[^"]*">', "<body>", html, count=1)
+    html = strip_images(html)
     return html.replace(
         '<pre style="',
         '<pre style=" white-space:pre-wrap; background-color:rgba(127,127,127,0.12);')
@@ -65,7 +121,7 @@ def set_label_content(label, text, fmt):
         label.setText(text or "")
     elif fmt == "html":
         label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(text or "")
+        label.setText(strip_images(text))
     else:
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setText(markdown_to_html(text))
@@ -230,7 +286,9 @@ class MessageBubble(QFrame):
 
         self.body = QLabel()
         self.body.setWordWrap(True)
-        self.body.setOpenExternalLinks(True)
+        # Les liens sont filtrés (http/https uniquement) et confirmés avant ouverture
+        self.body.setOpenExternalLinks(False)
+        self.body.linkActivated.connect(lambda url: open_link_safely(url, self))
         self.body.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.LinksAccessibleByMouse
@@ -301,9 +359,25 @@ class MessageBubble(QFrame):
         kind = message.get("kind", "chat")
         has_actions = False
 
+        imported = bool((message.get("meta") or {}).get("imported"))
         if not message.get("is_user") and kind == "chat" and self.allow_code:
             blocks = extract_python_blocks(message.get("content") or "")
+            if imported and blocks:
+                notice = QLabel(self.tr("Code importé : exécution désactivée"))
+                notice.setToolTip(self.tr(
+                    "Ce message provient d'une conversation importée : son code n'a pas été "
+                    "généré par votre assistant et ne peut pas être exécuté directement. "
+                    "Copiez-le et relisez-le si vous souhaitez l'utiliser."))
+                notice.setStyleSheet("color: #757575; font-style: italic;")
+                self.actions_layout.addWidget(notice)
             for index, block in enumerate(blocks, start=1):
+                if imported:
+                    copy_button = self._make_button(self.tr("Copier le code"))
+                    copy_button.clicked.connect(
+                        lambda _=False, code=block.code: QApplication.clipboard().setText(code))
+                    self.actions_layout.addWidget(copy_button)
+                    has_actions = True
+                    continue
                 label = self.tr("▶ Exécuter le code") if len(blocks) == 1 \
                     else self.tr("▶ Exécuter le bloc {}").format(index)
                 button = self._make_button(label, self.tr("Exécuter ce code Python dans QGIS"))
@@ -476,6 +550,13 @@ class CodeConfirmDialog(QDialog):
             warning.setWordWrap(True)
             warning.setStyleSheet("color: #b45309; font-weight: bold;")
             layout.addWidget(warning)
+        disclaimer = QLabel(self.tr(
+            "La détection automatique est indicative et ne garantit pas que le code est "
+            "sans danger : relisez-le entièrement. Le contenu de vos données (noms de "
+            "couches, de champs, valeurs) peut avoir influencé la réponse de l'IA."))
+        disclaimer.setWordWrap(True)
+        disclaimer.setStyleSheet("color: #757575;")
+        layout.addWidget(disclaimer)
 
         self.editor = QPlainTextEdit(code)
         font = QFont("monospace")
@@ -485,10 +566,14 @@ class CodeConfirmDialog(QDialog):
         layout.addWidget(self.editor, 1)
 
         buttons = QDialogButtonBox()
-        run_button = buttons.addButton(self.tr("Exécuter"),
-                                       QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton(self.tr("Annuler"), QDialogButtonBox.ButtonRole.RejectRole)
-        run_button.setDefault(True)
+        self.run_button = buttons.addButton(self.tr("Exécuter"),
+                                            QDialogButtonBox.ButtonRole.AcceptRole)
+        self.run_button.setAutoDefault(False)
+        self.cancel_button = buttons.addButton(self.tr("Annuler"),
+                                               QDialogButtonBox.ButtonRole.RejectRole)
+        # « Entrée » annule : l'exécution demande un clic explicite
+        self.cancel_button.setDefault(True)
+        self.cancel_button.setFocus()
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -585,8 +670,11 @@ class AIAssistantWidget(QWidget):
         options = QHBoxLayout()
         self.context_checkbox = QCheckBox(self.tr("Contexte du projet"))
         self.context_checkbox.setToolTip(self.tr(
-            "Joindre automatiquement une description du projet (couches, champs, SCR, "
-            "couche active, sélection) à chaque requête"))
+            "Joindre à chaque requête une description du projet envoyée au fournisseur "
+            "d'IA : nom du fichier du projet, SCR, emprise affichée, noms des couches et "
+            "de leurs champs, couche active et sélection (et quelques entités d'exemple si "
+            "activé dans les paramètres). Les résultats des codes exécutés sont aussi "
+            "transmis avec les messages suivants."))
         self.model_label = QLabel()
         self.model_label.setStyleSheet("color: #757575;")
         self.model_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
@@ -694,9 +782,11 @@ class AIAssistantWidget(QWidget):
             "<p><i>Astuce : le menu <b>Suggestions</b> propose des demandes prêtes à "
             "l'emploi.</i></p>")
         try:
-            LLMClient(self.prefs.llm_config()).check_config()
+            # Sans déchiffrer la clé (évite de demander le mot de passe principal)
+            LLMClient(self.prefs.llm_config(with_secret=False)).check_config()
         except LLMError as exc:
-            html += "<p style='color:#b45309'><b>⚠ {}</b></p>".format(exc)
+            html += "<p style='color:#b45309'><b>⚠ {}</b></p>".format(
+                html_lib.escape(str(exc)))
         return html
 
     def _update_status_idle(self):
@@ -887,6 +977,10 @@ class AIAssistantWidget(QWidget):
 
         config = self.prefs.llm_config(self._build_system_prompt())
         try:
+            if not config.api_key and self.prefs.has_api_key():
+                raise LLMError(self.tr(
+                    "Impossible de déchiffrer la clé API : le mot de passe principal de "
+                    "QGIS est nécessaire pour accéder à la base d'authentification."))
             LLMClient(config).check_config()
         except LLMError as exc:
             self._add_error(conv_id, str(exc), offer_settings=True)
@@ -1024,8 +1118,10 @@ class AIAssistantWidget(QWidget):
         if conv is None:
             return
 
-        if self.prefs.get_bool("confirm_code_execution"):
-            dialog = CodeConfirmDialog(code, find_risky_operations(code), self)
+        risks = find_risky_operations(code)
+        # La confirmation reste obligatoire si des opérations sensibles sont détectées
+        if self.prefs.get_bool("confirm_code_execution") or risks:
+            dialog = CodeConfirmDialog(code, risks, self)
             if not dialog.exec():
                 return
             code = dialog.code()
@@ -1037,7 +1133,8 @@ class AIAssistantWidget(QWidget):
 
         QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            result = execute_code(code, self._execution_namespace())
+            timeout = self.prefs.get_int("execution_timeout", 0, 3600)
+            result = execute_code(code, self._execution_namespace(), timeout=timeout or None)
         finally:
             QGuiApplication.restoreOverrideCursor()
         try:

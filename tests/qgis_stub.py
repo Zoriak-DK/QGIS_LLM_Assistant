@@ -345,8 +345,81 @@ def _populate_core(core):
         def algorithmById(self, alg_id):
             return next((a for a in self._algorithms if a.id() == alg_id), None)
 
+    class QgsAuthMethodConfig:
+        def __init__(self, method="", version=0):
+            self._method = method
+            self._id = ""
+            self._name = ""
+            self._config = {}
+
+        def id(self):
+            return self._id
+
+        def setId(self, value):
+            self._id = value
+
+        def method(self):
+            return self._method
+
+        def setName(self, name):
+            self._name = name
+
+        def setConfig(self, key, value):
+            self._config[key] = value
+
+        def config(self, key, default=""):
+            return self._config.get(key, default)
+
+    class FakeAuthManager:
+        """Base d'authentification en mémoire (``refuse`` simule un mot de passe refusé)."""
+
+        def __init__(self):
+            self.reset()
+
+        def reset(self):
+            self.configs = {}
+            self.refuse = False
+            self.disabled = False
+            self._counter = 0
+
+        def isDisabled(self):
+            return self.disabled
+
+        def configIds(self):
+            return list(self.configs)
+
+        def storeAuthenticationConfig(self, config, overwrite=False):
+            if self.refuse:
+                return False
+            self._counter += 1
+            config.setId(f"auth{self._counter:03d}")
+            self.configs[config.id()] = dict(config._config)
+            return True
+
+        def updateAuthenticationConfig(self, config):
+            if self.refuse or config.id() not in self.configs:
+                return False
+            self.configs[config.id()] = dict(config._config)
+            return True
+
+        def loadAuthenticationConfig(self, authcfg, config, full=False):
+            if self.refuse or authcfg not in self.configs:
+                return False
+            config.setId(authcfg)
+            for key, value in self.configs[authcfg].items():
+                config.setConfig(key, value)
+            return True
+
+        def removeAuthenticationConfig(self, authcfg):
+            return self.configs.pop(authcfg, None) is not None
+
     class QgsApplication:
         _registry = None
+        _auth_manager = FakeAuthManager()
+
+        @classmethod
+        def authManager(cls):
+            return cls._auth_manager
 
         @classmethod
         def processingRegistry(cls):
@@ -364,5 +437,5 @@ def _populate_core(core):
     for obj in (Qgis, QgsMessageLog, QgsRectangle, QgsCoordinateReferenceSystem, QgsWkbTypes,
                 QgsField, QgsFields, QgsMapLayer, QgsVectorLayer, QgsRasterLayer,
                 QgsFeatureRequest, QgsProject, QgsApplication, QgsProcessingContext,
-                QgsProcessingFeedback):
+                QgsProcessingFeedback, QgsAuthMethodConfig):
         setattr(core, obj.__name__, obj)
