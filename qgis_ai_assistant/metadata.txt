@@ -2,7 +2,7 @@
 name=Assistant IA QGIS
 about=Un assistant IA pour QGIS qui peut analyser des projets, exécuter des outils et répondre aux questions des utilisateurs.
 description=Assistant IA QGIS (pour QGIS 4.2+) intègre des modèles de langage (OpenAI, Mistral AI, Anthropic Claude, Google Gemini, OpenRouter, Ollama, LM Studio ou tout service compatible OpenAI) dans un panneau de chat. Il connaît le contexte de votre projet (couches, champs, SCR, sélection), affiche les réponses en direct et peut exécuter, après confirmation, le code PyQGIS qu'il propose. Nécessite QGIS 4.2 ou supérieur.
-version=1.1.0
+version=1.1.1
 qgisMinimumVersion=4.2
 author=Équipe Assistant IA QGIS
 email=support@qgis-ai-assistant.example.com
@@ -14,7 +14,7 @@ repositoryUrl=https://github.com/Zoriak-DK/QGIS_LLM_Assistant
 pullRequestUrl=https://github.com/Zoriak-DK/QGIS_LLM_Assistant/pulls
 tags=IA, assistant, analyse, outils, chat, LLM, PyQGIS, processing, OpenAI, Mistral, Claude, Gemini, Ollama, QGIS4.2, QGIS4
 icon=icons/icon.svg
-changelog=1.1.0 : historique de conversation et contexte du projet transmis à l'IA, réponses en streaming avec bouton Arrêter, exécution du code PyQGIS proposé (avec confirmation), panneau ancrable, nouveaux fournisseurs (OpenRouter, Ollama, LM Studio), liste des modèles récupérable, export Markdown, nombreuses corrections.
+changelog=1.1.1 : correctifs de sécurité (clé API chiffrée dans la base d'authentification de QGIS, redirections HTTP refusées, liens et images des réponses filtrés, détection renforcée des opérations sensibles avant exécution, protection contre l'injection d'instructions par les données, import de conversations sécurisé). 1.1.0 : historique de conversation et contexte du projet transmis à l'IA, réponses en streaming avec bouton Arrêter, exécution du code PyQGIS proposé (avec confirmation), panneau ancrable, nouveaux fournisseurs (OpenRouter, Ollama, LM Studio), liste des modèles récupérable, export Markdown, nombreuses corrections.
 
 [plugin]
 classifier=QgsPluginClassifier(QgsPluginClassifier.Core)

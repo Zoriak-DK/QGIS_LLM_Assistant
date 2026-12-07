@@ -2,6 +2,21 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.1.1] - 2026-12-07
+
+### Sécurité
+- **Clé API chiffrée** : elle est désormais stockée dans la base d'authentification de QGIS (protégée par le mot de passe principal) et non plus en clair dans les paramètres ; les clés existantes sont migrées automatiquement.
+- **Redirections HTTP refusées** : les clés Anthropic (`x-api-key`) et Gemini (`x-goog-api-key`) pouvaient être renvoyées au serveur cible d'une redirection.
+- **Pas de clé en clair** : une clé API n'est jamais envoyée en `http://` à un serveur distant (les serveurs locaux et du réseau privé restent autorisés) ; avertissement dans les paramètres.
+- **Liens et images des réponses** : seuls les liens `http(s)` peuvent être ouverts, après confirmation (les liens `file://`, chemins réseau, etc. sont bloqués) ; les images ne sont plus chargées (risque de fuite d'identifiants Windows via un partage réseau).
+- **Exécution de code** :
+  - détection des opérations sensibles par analyse syntaxique (imports, `getattr`, `QProcess`, réseau, lecture/écriture de fichiers, attributs internes...) au lieu d'expressions régulières faciles à contourner ;
+  - confirmation toujours demandée lorsqu'une opération sensible est détectée, même si la confirmation est désactivée ; avertissement avant de la désactiver ;
+  - « Annuler » est le bouton par défaut de la fenêtre de confirmation.
+- **Injection d'instructions par les données** : le contexte du projet et les sorties d'exécution sont délimités et présentés à l'IA comme des données, jamais comme des instructions ; noms de couches et de champs ramenés à une ligne de longueur bornée.
+- **Données transmises** : seul le nom du fichier du projet est envoyé (plus le chemin complet) ; l'infobulle « Contexte du projet » détaille ce qui est transmis.
+- **Import de conversations** : fichier considéré comme non fiable (structure validée, HTML affiché en texte brut, métadonnées filtrées, taille limitée à 20 Mo) ; le code d'une conversation importée ne peut pas être exécuté directement.
+
 ## [1.1.0] - 2026-12-07
 
 ### Ajouté

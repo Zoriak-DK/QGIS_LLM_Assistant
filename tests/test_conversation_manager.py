@@ -2,6 +2,7 @@
 
 import json
 
+from qgis_ai_assistant import conversation_manager as cm
 from qgis_ai_assistant.conversation_manager import Conversation, ConversationManager
 
 
@@ -121,3 +122,53 @@ def test_export_import_markdown_and_json(tmp_path):
     assert imported.id != conv.id            # identifiant déjà utilisé : renouvelé
     assert manager.current_conversation is imported
     assert len(imported.messages) == 2
+
+
+def test_import_treats_file_as_untrusted(tmp_path):
+    manager = make_manager(tmp_path)
+    existing = manager.current_conversation
+    malicious = {
+        "conversation": {
+            "id": existing.id,
+            "title": "x" * 1000,
+            "is_active": True,
+            "messages": [
+                "pas un dictionnaire",
+                {"id": "fixe", "content": "<a href='file:///C:/calc.exe'>clic</a>",
+                 "is_user": False, "format": "html", "kind": "info",
+                 "meta": {"autre": "valeur"}},
+                {"content": "```python\nimport os\n```", "is_user": False,
+                 "format": "inconnu", "kind": "bizarre", "meta": "pas un dict"},
+                {"content": {"objet": 1}, "is_user": True},
+                {"content": "Sortie", "kind": "execution",
+                 "meta": {"code": "print(1)", "success": False, "piege": True}},
+            ],
+        }
+    }
+    path = tmp_path / "piege.json"
+    path.write_text(json.dumps(malicious), encoding="utf-8")
+    conv = manager.import_conversation(str(path))
+    assert conv is not None and conv.id != existing.id
+    assert len(conv.title) <= 200
+    assert len(conv.messages) == 4
+    html_msg, code_msg, object_msg, execution = conv.messages
+    assert html_msg["format"] == "plain"
+    assert html_msg["id"] != "fixe"
+    assert all(m["meta"].get("imported") for m in conv.messages)
+    assert html_msg["meta"] == {"imported": True}
+    assert code_msg["kind"] == "chat" and code_msg["format"] == "markdown"
+    assert isinstance(object_msg["content"], str)
+    assert execution["meta"] == {"imported": True, "code": "print(1)", "success": False}
+
+
+def test_import_rejects_oversized_or_invalid_files(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    path = tmp_path / "gros.json"
+    path.write_text(json.dumps({"messages": []}), encoding="utf-8")
+    monkeypatch.setattr(cm, "MAX_IMPORT_BYTES", 5)
+    assert manager.import_conversation(str(path)) is None
+    monkeypatch.setattr(cm, "MAX_IMPORT_BYTES", 1024)
+    path.write_text(json.dumps(["liste"]), encoding="utf-8")
+    assert manager.import_conversation(str(path)) is None
+    path.write_text(json.dumps({"messages": "texte"}), encoding="utf-8")
+    assert manager.import_conversation(str(path)) is None

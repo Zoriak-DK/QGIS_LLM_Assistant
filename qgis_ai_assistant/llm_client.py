@@ -14,9 +14,11 @@ streaming (SSE), annulation, nouvelles tentatives sur erreurs transitoires,
 listage des modèles disponibles et messages d'erreur explicites en français.
 """
 
+import ipaddress
 import json
 import re
 import time
+from urllib.parse import quote, urlsplit
 from dataclasses import dataclass, field, replace
 
 import requests
@@ -133,6 +135,34 @@ def detect_provider(api_url, model_id=""):
             return "mistral"
         return "openai"
     return "custom"
+
+
+def is_local_url(api_url):
+    """
+    Indiquer si l'URL désigne la machine locale ou un réseau privé.
+
+    Sont considérés comme locaux : ``localhost``, les adresses de bouclage, les
+    adresses privées ou de lien local (IPv4/IPv6) et les noms en ``.local``.
+    """
+    try:
+        host = (urlsplit((api_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address.is_link_local
+
+
+def is_insecure_url(api_url):
+    """Indiquer si l'URL utilise HTTP non chiffré vers un serveur non local."""
+    scheme = urlsplit((api_url or "").strip()).scheme.lower()
+    return scheme == "http" and not is_local_url(api_url)
 
 
 def api_style(provider):
@@ -263,7 +293,7 @@ def build_request(config, messages, stream=False):
         model = config.model
         if model.startswith("models/"):
             model = model[len("models/"):]
-        url = f"{base}/models/{model}:{action}"
+        url = f"{base}/models/{quote(model, safe='-._~')}:{action}"
         if stream:
             params["alt"] = "sse"
         if config.api_key:
@@ -549,6 +579,24 @@ def _adjust_for_rejected_parameter(config, error):
     return None
 
 
+def check_transport(config):
+    """Refuser d'envoyer une clé API en clair (HTTP) vers un serveur non local."""
+    if config.api_key and is_insecure_url(config.base_url):
+        raise LLMError(
+            "Par sécurité, la clé API n'est pas envoyée en clair (http://) à un serveur "
+            "distant. Utilisez une URL en https://.")
+
+
+def _redirect_error(response):
+    """Erreur pour une redirection HTTP (jamais suivie, pour ne pas divulguer la clé)."""
+    location = (getattr(response, "headers", None) or {}).get("Location", "")
+    return LLMError(
+        f"L'API a répondu par une redirection (HTTP {response.status_code}) vers "
+        f"« {location or '?'} ». Par sécurité, les redirections ne sont pas suivies : "
+        "corrigez l'URL de l'API dans les paramètres.",
+        status=response.status_code)
+
+
 # ---------------------------------------------------------------------------
 # Client
 # ---------------------------------------------------------------------------
@@ -573,6 +621,7 @@ class LLMClient:
         if needs_key and not cfg.api_key:
             raise LLMError("La clé API n'est pas configurée. "
                            "Ouvrez les paramètres de l'Assistant IA.")
+        check_transport(cfg)
 
     def chat(self, messages, stream=False, on_delta=None, should_cancel=None):
         """
@@ -627,6 +676,9 @@ class LLMClient:
                 params=request["params"] or None,
                 timeout=(min(15, config.timeout), config.timeout),
                 stream=stream,
+                # Les en-têtes x-api-key / x-goog-api-key seraient renvoyés à
+                # l'hôte cible d'une redirection : on ne suit jamais.
+                allow_redirects=False,
             )
         except requests.exceptions.Timeout:
             raise LLMError(
@@ -643,6 +695,8 @@ class LLMClient:
             raise LLMError(f"La requête a échoué : {exc}")
 
         with response:
+            if 300 <= response.status_code < 400:
+                raise _redirect_error(response)
             if response.status_code >= 400:
                 raise describe_http_error(response)
 
@@ -683,6 +737,7 @@ class LLMClient:
         cfg = self.config
         if not cfg.base_url:
             raise LLMError("L'URL de l'API n'est pas configurée.")
+        check_transport(cfg)
         headers = dict(cfg.extra_headers or {})
         params = {}
         if cfg.api == "anthropic":
@@ -699,10 +754,13 @@ class LLMClient:
 
         try:
             response = self.session.get(f"{cfg.base_url}/models", headers=headers,
-                                        params=params, timeout=min(30, cfg.timeout))
+                                        params=params, timeout=min(30, cfg.timeout),
+                                        allow_redirects=False)
         except requests.exceptions.RequestException as exc:
             raise LLMError(f"Impossible de récupérer la liste des modèles : {exc}")
         with response:
+            if 300 <= response.status_code < 400:
+                raise _redirect_error(response)
             if response.status_code >= 400:
                 raise describe_http_error(response)
             try:

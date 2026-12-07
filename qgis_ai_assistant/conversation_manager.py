@@ -25,6 +25,12 @@ from .utils import log
 #: - "info" : information locale (analyse du projet, liste d'outils), non transmise ;
 #: - "error" : message d'erreur, non transmis.
 CONTEXT_KINDS = ("chat", "execution")
+MESSAGE_KINDS = ("chat", "execution", "info", "error")
+MESSAGE_FORMATS = ("plain", "markdown", "html")
+
+#: Taille maximale d'un fichier de conversation importé
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+MAX_TITLE_LENGTH = 200
 
 
 def _new_id(prefix):
@@ -197,32 +203,85 @@ class Conversation:
         return "\n".join(lines)
 
     @classmethod
-    def from_dict(cls, data):
-        """Créer une conversation à partir d'un dictionnaire."""
-        conv = cls(data.get('id'), data.get('title') or "Conversation")
+    def from_dict(cls, data, imported=False):
+        """
+        Créer une conversation à partir d'un dictionnaire.
+
+        Args:
+            data: Dictionnaire (fichier de sauvegarde ou d'export).
+            imported: True pour un fichier importé, considéré comme non fiable :
+                le HTML est affiché en texte brut, les métadonnées sont réduites au
+                strict nécessaire et le code ne pourra pas être exécuté directement.
+
+        Raises:
+            ValueError: si la structure n'est pas celle d'une conversation.
+        """
+        if not isinstance(data, dict):
+            raise ValueError("format de conversation invalide")
+        raw_messages = data.get('messages', [])
+        if not isinstance(raw_messages, list):
+            raise ValueError("liste de messages invalide")
+
+        title = data.get('title')
+        title = str(title)[:MAX_TITLE_LENGTH] if title else "Conversation"
+        conv_id = data.get('id')
+        conv_id = conv_id if isinstance(conv_id, str) and conv_id and not imported else None
+        conv = cls(conv_id, title)
         conv.created_at = _parse_datetime(data.get('created_at'))
         conv.updated_at = _parse_datetime(data.get('updated_at'))
-        conv.is_active = bool(data.get('is_active', False))
+        conv.is_active = bool(data.get('is_active', False)) and not imported
 
-        for msg_data in data.get('messages', []):
-            is_user = bool(msg_data.get('is_user', False))
-            content = msg_data.get('content') or ''
-            fmt = msg_data.get('format') or _guess_format(content, is_user)
-            kind = msg_data.get('kind')
-            if not kind:
-                # Anciennes versions : les messages HTML étaient des messages d'interface
-                kind = 'info' if fmt == 'html' else 'chat'
-            conv.messages.append({
-                'id': msg_data.get('id') or _new_id("msg"),
-                'content': content,
-                'is_user': is_user,
-                'timestamp': _parse_datetime(msg_data.get('timestamp')),
-                'role': msg_data.get('role') or ('user' if is_user else 'assistant'),
-                'kind': kind,
-                'format': fmt,
-                'meta': msg_data.get('meta') or {},
-            })
+        for msg_data in raw_messages:
+            if not isinstance(msg_data, dict):
+                continue
+            message = cls._message_from_dict(msg_data, imported)
+            if message is not None:
+                conv.messages.append(message)
         return conv
+
+    @staticmethod
+    def _message_from_dict(msg_data, imported):
+        is_user = bool(msg_data.get('is_user', False))
+        content = msg_data.get('content')
+        if content is None:
+            content = ''
+        elif not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False) if imported else str(content)
+
+        fmt = msg_data.get('format')
+        if fmt not in MESSAGE_FORMATS:
+            fmt = _guess_format(content, is_user)
+        kind = msg_data.get('kind')
+        if kind not in MESSAGE_KINDS:
+            # Anciennes versions : les messages HTML étaient des messages d'interface
+            kind = 'info' if fmt == 'html' else 'chat'
+
+        meta = msg_data.get('meta')
+        meta = meta if isinstance(meta, dict) else {}
+        msg_id = msg_data.get('id')
+        if imported:
+            if fmt == 'html':
+                fmt = 'plain'  # Jamais de HTML arbitraire venant d'un fichier externe
+            safe_meta = {'imported': True}
+            if kind == 'execution':
+                if isinstance(meta.get('code'), str):
+                    safe_meta['code'] = meta['code']
+                safe_meta['success'] = bool(meta.get('success', True))
+            meta = safe_meta
+            msg_id = None
+        if not isinstance(msg_id, str) or not msg_id:
+            msg_id = _new_id("msg")
+
+        return {
+            'id': msg_id,
+            'content': content,
+            'is_user': is_user,
+            'timestamp': _parse_datetime(msg_data.get('timestamp')),
+            'role': 'user' if is_user else 'assistant',
+            'kind': kind,
+            'format': fmt,
+            'meta': meta,
+        }
 
 
 class ConversationManager(QObject):
@@ -502,15 +561,18 @@ class ConversationManager(QObject):
             La conversation importée (devenue active) ou None en cas d'échec.
         """
         try:
+            if os.path.getsize(filepath) > MAX_IMPORT_BYTES:
+                raise ValueError("fichier trop volumineux (plus de {} Mo)".format(
+                    MAX_IMPORT_BYTES // (1024 * 1024)))
             with open(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            conv = Conversation.from_dict(data.get('conversation', data))
+            if isinstance(data, dict) and isinstance(data.get('conversation'), dict):
+                data = data['conversation']
+            conv = Conversation.from_dict(data, imported=True)
         except Exception as e:
             log(f"Erreur lors de l'import de la conversation : {e}", "Critical")
             return None
 
-        if self.get_conversation(conv.id):
-            conv.id = _new_id("conv")
         if self.current_conversation:
             self.current_conversation.is_active = False
         conv.is_active = True

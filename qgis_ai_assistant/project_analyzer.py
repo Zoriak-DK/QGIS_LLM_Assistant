@@ -10,6 +10,9 @@ Les accès à l'API QGIS passent par des fonctions tolérantes compatibles avec
 QGIS 3.x et 4.x (les énumérations non qualifiées n'existent plus en QGIS 4).
 """
 
+import os
+import re
+
 from qgis.core import (
     QgsProject, QgsVectorLayer, QgsRasterLayer, QgsWkbTypes, QgsRectangle,
 )
@@ -24,6 +27,22 @@ GEOMETRY_LABELS = {
     "no geometry": "sans géométrie",
     "unknown": "inconnue",
 }
+
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+
+
+def clean_text(value, max_length=80):
+    """
+    Nettoyer un texte issu des données (nom de couche, de champ...) avant de
+    l'insérer dans le contexte envoyé à l'IA : une seule ligne, longueur bornée.
+
+    Cela limite la place disponible pour des instructions cachées dans les données.
+    """
+    text = _CONTROL_RE.sub(" ", str(value if value is not None else "")).strip()
+    if len(text) > max_length:
+        text = text[:max_length - 1] + "…"
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +190,14 @@ class ProjectAnalyzer:
         try:
             path = self.project.fileName()
             return path if path else "Non enregistré"
+        except Exception:
+            return "Non enregistré"
+
+    def _get_project_file_name(self):
+        """Obtenir le nom du fichier du projet, sans son dossier."""
+        try:
+            path = self.project.fileName()
+            return os.path.basename(path) if path else "Non enregistré"
         except Exception:
             return "Non enregistré"
 
@@ -397,7 +424,10 @@ class ProjectAnalyzer:
             Texte en Markdown.
         """
         lines = [
-            f"- Projet : {self._get_project_name()} ({self._get_project_path()})",
+            # Nom du fichier uniquement : le chemin complet révélerait l'arborescence
+            # (et souvent le nom d'utilisateur) au fournisseur d'IA
+            f"- Projet : {clean_text(self._get_project_name())} "
+            f"({clean_text(self._get_project_file_name())})",
             f"- SCR du projet : {self._get_project_crs()}",
         ]
 
@@ -411,7 +441,7 @@ class ProjectAnalyzer:
 
         active = self._active_layer()
         if active is not None:
-            active_desc = f"- Couche active : « {active.name()} »"
+            active_desc = f"- Couche active : « {clean_text(active.name())} »"
             if isinstance(active, QgsVectorLayer):
                 try:
                     active_desc += f", {active.selectedFeatureCount()} entité(s) sélectionnée(s)"
@@ -434,7 +464,8 @@ class ProjectAnalyzer:
         if sample_rows and isinstance(active, QgsVectorLayer):
             sample = self._sample_features(active, sample_rows)
             if sample:
-                lines.append(f"\nExemple d'entités de « {active.name()} » :\n{sample}")
+                lines.append(f"\nExemple d'entités de « {clean_text(active.name())} » :"
+                             f"\n{sample}")
 
         text = "\n".join(lines)
         if len(text) > max_chars:
@@ -444,7 +475,7 @@ class ProjectAnalyzer:
     def _describe_layer(self, layer, include_fields, max_fields):
         """Décrire une couche en une ou deux lignes."""
         kind = layer_kind(layer)
-        parts = [f"- « {layer.name()} »"]
+        parts = [f"- « {clean_text(layer.name())} »"]
         if kind == "vector":
             count = safe_feature_count(layer)
             geometry = wkb_type_name(layer) or geometry_category(layer)
@@ -469,7 +500,8 @@ class ProjectAnalyzer:
         if include_fields and kind == "vector":
             try:
                 fields = list(layer.fields())
-                described = [f"{f.name()} ({field_type_name(f)})" for f in fields[:max_fields]]
+                described = [f"{clean_text(f.name(), 60)} ({field_type_name(f)})"
+                             for f in fields[:max_fields]]
                 if len(fields) > max_fields:
                     described.append(f"... +{len(fields) - max_fields}")
                 if described:
@@ -483,6 +515,7 @@ class ProjectAnalyzer:
         try:
             from qgis.core import QgsFeatureRequest
             names = [f.name() for f in layer.fields()][:15]
+            headers = [clean_text(name, 40).replace("|", "/") for name in names]
             if not names:
                 return ""
             request = QgsFeatureRequest()
@@ -495,14 +528,14 @@ class ProjectAnalyzer:
                     request.setFlags(no_geometry)
                 except Exception:
                     pass
-            rows = ["| " + " | ".join(names) + " |",
+            rows = ["| " + " | ".join(headers) + " |",
                     "|" + "---|" * len(names)]
             for feature in layer.getFeatures(request):
                 values = []
                 for name in names:
                     value = feature[name]
                     text = "" if value is None or str(value) == "NULL" else str(value)
-                    values.append(text.replace("|", "/").replace("\n", " ")[:40])
+                    values.append(clean_text(text, 40).replace("|", "/"))
                 rows.append("| " + " | ".join(values) + " |")
             return "\n".join(rows)
         except Exception as e:

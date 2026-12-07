@@ -134,7 +134,7 @@ Le bouton **Récupérer la liste** affiche les modèles réellement disponibles 
 | Contexte et code | Entités d'exemple | Lignes de la couche active envoyées à l'IA | 0 |
 | Contexte et code | Couches décrites | Nombre maximal de couches décrites | 50 |
 | Contexte et code | Exécution de code | Bouton « Exécuter » sous les blocs Python | activé |
-| Contexte et code | Confirmation | Afficher le code et demander confirmation | activé |
+| Contexte et code | Confirmation | Afficher le code et demander confirmation (toujours exigée si une opération sensible est détectée) | activé |
 | Instructions | Instructions personnalisées | Ajoutées à l'invite système (aperçu disponible) | (vide) |
 | Interface | Affichage | Panneau ancré ou fenêtre séparée | panneau |
 
@@ -145,10 +145,11 @@ Le bouton **Récupérer la liste** affiche les modèles réellement disponibles 
 - Les conversations de la version 1.0 sont reprises automatiquement.
 
 ### Sécurité
-- **Clés API** : stockées localement dans les paramètres Qt de l'utilisateur. Ne partagez pas ces fichiers de configuration.
-- **Données envoyées** : vos messages, l'historique récent et, si l'option est active, la description du projet (noms de couches et de champs, SCR, emprise) sont envoyés au fournisseur. Les valeurs attributaires ne sont envoyées que si vous activez les *entités d'exemple*. Utilisez un modèle local (Ollama, LM Studio) pour les données sensibles.
-- **Exécution de code** : le code s'exécute dans QGIS avec vos droits. Gardez la confirmation activée et relisez le code ; travaillez de préférence sur des copies ou des couches temporaires.
-- **Réseau** : utilisez des URL HTTPS pour les fournisseurs distants.
+- **Clés API** : stockées chiffrées dans la base d'authentification de QGIS, protégée par le mot de passe principal (demandé par QGIS au premier usage). Si cette base est indisponible, la clé est conservée en clair dans les paramètres et un avertissement s'affiche.
+- **Données envoyées** : vos messages, l'historique récent, les résultats des codes exécutés et, si l'option est active, la description du projet (nom du fichier du projet, noms de couches et de champs, SCR, emprise) sont envoyés au fournisseur. Les valeurs attributaires ne sont envoyées que si vous activez les *entités d'exemple*. Utilisez un modèle local (Ollama, LM Studio) pour les données sensibles.
+- **Exécution de code** : le code s'exécute dans QGIS avec vos droits, sans bac à sable. Des noms de couches, de champs ou des valeurs piégés peuvent amener l'IA à proposer du code malveillant : gardez la confirmation activée et relisez le code. La confirmation est de toute façon exigée lorsque des opérations sensibles sont détectées (fichiers, commandes système, réseau...), mais cette détection est indicative. Le code d'une conversation importée ne peut pas être exécuté directement.
+- **Liens** : seuls les liens web (`http`/`https`) des réponses peuvent être ouverts, après confirmation ; les images ne sont pas chargées.
+- **Réseau** : les redirections HTTP ne sont jamais suivies et aucune clé API n'est envoyée en `http://` à un serveur distant ; utilisez des URL HTTPS pour les fournisseurs distants.
 
 ## 🛠️ Exigences
 
@@ -209,6 +210,9 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 ## 📝 Historique des versions
 
 Voir [CHANGELOG.md](CHANGELOG.md).
+
+### Version 1.1.1 (2026-12-07)
+- Correctifs de sécurité : clé API chiffrée, redirections refusées, liens filtrés, détection renforcée des opérations sensibles, protection contre l'injection d'instructions par les données, import de conversations sécurisé
 
 ### Version 1.1.0 (2026-12-07)
 - Historique de conversation et contexte du projet transmis à l'IA
