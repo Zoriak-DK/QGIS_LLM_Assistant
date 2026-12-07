@@ -1,0 +1,292 @@
+"""Tests du client LLM multi-fournisseurs (sans réseau)."""
+
+import json
+
+import pytest
+import requests
+
+from qgis_ai_assistant.llm_client import (
+    LLMCancelled, LLMClient, LLMConfig, LLMError, build_request, describe_http_error,
+    detect_provider, extract_text, iter_stream_text, normalize_messages, parse_model_list,
+)
+
+
+def config(**kwargs):
+    defaults = dict(provider="openai", api_url="https://api.openai.com/v1/", api_key="sk-test",
+                    model="gpt-4o-mini", temperature=0.5, max_tokens=100,
+                    system_prompt="Système", max_retries=0)
+    defaults.update(kwargs)
+    return LLMConfig(**defaults)
+
+
+HISTORY = [
+    {"role": "assistant", "content": "Bienvenue"},   # supprimé : doit commencer par user
+    {"role": "user", "content": "Bonjour"},
+    {"role": "user", "content": "Encore"},            # fusionné
+    {"role": "assistant", "content": "Salut"},
+    {"role": "user", "content": "Question ?"},
+]
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None, lines=None, text=""):
+        self.status_code = status
+        self._payload = payload
+        self._lines = lines or []
+        self.text = text or (json.dumps(payload) if payload is not None else "")
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("pas de JSON")
+        return self._payload
+
+    def iter_lines(self, decode_unicode=False):
+        for line in self._lines:
+            yield line.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def get(self, url, **kwargs):
+        return self.post(url, **kwargs)
+
+
+# -- Préparation -------------------------------------------------------------
+
+def test_normalize_messages_merges_and_trims():
+    result = normalize_messages(HISTORY + [{"role": "user", "content": "   "}])
+    assert [m["role"] for m in result] == ["user", "assistant", "user"]
+    assert result[0]["content"] == "Bonjour\n\nEncore"
+
+
+@pytest.mark.parametrize("url, model, expected", [
+    ("https://api.anthropic.com/v1", "", "anthropic"),
+    ("https://generativelanguage.googleapis.com/v1", "", "google"),
+    ("https://api.mistral.ai/v1", "", "mistral"),
+    ("https://api.openai.com/v1", "", "openai"),
+    ("http://localhost:11434/v1", "", "ollama"),
+    ("https://mon-serveur.example/v1", "", "custom"),
+    ("", "claude-opus-5-5", "anthropic"),
+])
+def test_detect_provider(url, model, expected):
+    assert detect_provider(url, model) == expected
+
+
+def test_openai_request():
+    req = build_request(config(), HISTORY, stream=True)
+    assert req["url"] == "https://api.openai.com/v1/chat/completions"
+    assert req["headers"]["Authorization"] == "Bearer sk-test"
+    body = req["json"]
+    assert body["messages"][0] == {"role": "system", "content": "Système"}
+    assert body["max_completion_tokens"] == 100
+    assert body["temperature"] == 0.5
+    assert body["stream"] is True
+
+
+def test_openai_reasoning_model_omits_temperature():
+    body = build_request(config(model="gpt-5-mini"), HISTORY)["json"]
+    assert "temperature" not in body
+
+
+def test_openai_compatible_provider_uses_max_tokens():
+    body = build_request(config(provider="mistral", api_url="https://api.mistral.ai/v1",
+                                model="mistral-small-latest"), HISTORY)["json"]
+    assert body["max_tokens"] == 100
+    assert "max_completion_tokens" not in body
+
+
+def test_local_provider_without_key_has_no_auth_header():
+    req = build_request(config(provider="ollama", api_url="http://localhost:11434/v1",
+                               api_key=""), HISTORY)
+    assert "Authorization" not in req["headers"]
+
+
+def test_anthropic_request():
+    req = build_request(config(provider="anthropic", api_url="https://api.anthropic.com/v1",
+                               model="claude-opus-5-5"), HISTORY, stream=True)
+    assert req["url"] == "https://api.anthropic.com/v1/messages"
+    assert req["headers"]["x-api-key"] == "sk-test"
+    assert req["headers"]["anthropic-version"]
+    assert "Authorization" not in req["headers"]
+    body = req["json"]
+    assert body["system"] == "Système"
+    assert body["messages"][0]["role"] == "user"
+    assert "temperature" not in body  # refusée par les modèles Claude récents
+    assert body["stream"] is True
+
+
+@pytest.mark.parametrize("model, accepted", [
+    ("claude-3-5-haiku-latest", True),
+    ("claude-sonnet-4-20250514", True),
+    ("claude-sonnet-4-5", True),
+    ("claude-sonnet-4-6", False),
+    ("claude-opus-5-5", False),
+])
+def test_anthropic_temperature_by_model(model, accepted):
+    body = build_request(config(provider="anthropic", api_url="https://api.anthropic.com/v1",
+                                model=model), HISTORY)["json"]
+    assert ("temperature" in body) is accepted
+
+
+def test_google_request():
+    req = build_request(config(provider="google",
+                               api_url="https://generativelanguage.googleapis.com/v1beta",
+                               model="models/gemini-2.5-flash"), HISTORY, stream=True)
+    assert req["url"].endswith("/models/gemini-2.5-flash:streamGenerateContent")
+    assert req["params"] == {"alt": "sse"}
+    assert req["headers"]["x-goog-api-key"] == "sk-test"
+    body = req["json"]
+    assert body["systemInstruction"]["parts"][0]["text"] == "Système"
+    assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
+    assert body["generationConfig"]["maxOutputTokens"] == 100
+
+
+def test_empty_history_is_rejected():
+    with pytest.raises(LLMError):
+        build_request(config(), [{"role": "assistant", "content": "Bonjour"}])
+
+
+# -- Réponses -------------------------------------------------------------------
+
+def test_extract_text_all_providers():
+    assert extract_text("openai", {"choices": [{"message": {"content": "A"}}]}) == "A"
+    assert extract_text("anthropic", {"content": [
+        {"type": "thinking", "thinking": ""}, {"type": "text", "text": "B"}],
+        "stop_reason": "end_turn"}) == "B"
+    assert extract_text("google", {"candidates": [
+        {"content": {"parts": [{"text": "C"}]}}]}) == "C"
+
+
+def test_extract_text_reports_truncation_and_refusal():
+    text = extract_text("openai", {"choices": [
+        {"message": {"content": "Début"}, "finish_reason": "length"}]})
+    assert "tronquée" in text
+    with pytest.raises(LLMError, match="refusé"):
+        extract_text("anthropic", {"content": [], "stop_reason": "refusal"})
+    with pytest.raises(LLMError, match="bloquée"):
+        extract_text("google", {"promptFeedback": {"blockReason": "SAFETY"}})
+
+
+def test_stream_openai():
+    lines = [
+        'data: {"choices":[{"delta":{"role":"assistant"}}]}', "",
+        'data: {"choices":[{"delta":{"content":"Bon"}}]}', "",
+        'data: {"choices":[{"delta":{"content":"jour"}}]}', "",
+        "data: [DONE]", "",
+    ]
+    assert "".join(iter_stream_text("openai", lines)) == "Bonjour"
+
+
+def test_stream_anthropic_ignores_thinking():
+    lines = [
+        "event: message_start", 'data: {"type":"message_start","message":{}}', "",
+        'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}}',
+        "",
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Salut"}}', "",
+        ": ping", "",
+        'data: {"type":"message_stop"}', "",
+    ]
+    assert "".join(iter_stream_text("anthropic", lines)) == "Salut"
+
+
+def test_stream_google():
+    lines = ['data: {"candidates":[{"content":{"parts":[{"text":"Ciao"}]}}]}', ""]
+    assert "".join(iter_stream_text("google", lines)) == "Ciao"
+
+
+def test_stream_error_event():
+    lines = ['data: {"type":"error","error":{"type":"overloaded_error","message":"Surcharge"}}',
+             ""]
+    with pytest.raises(LLMError, match="Surcharge"):
+        list(iter_stream_text("anthropic", lines))
+
+
+def test_describe_http_error():
+    error = describe_http_error(FakeResponse(401, {"error": {"message": "bad key"}}))
+    assert error.status == 401
+    assert "Clé API" in str(error) and "bad key" in str(error)
+
+
+def test_parse_model_list():
+    assert parse_model_list("openai", {"data": [{"id": "b"}, {"id": "a"}]}) == ["a", "b"]
+    assert parse_model_list("google", {"models": [
+        {"name": "models/gemini-x", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/embed", "supportedGenerationMethods": ["embedContent"]},
+    ]}) == ["gemini-x"]
+
+
+# -- Client --------------------------------------------------------------------
+
+def test_client_requires_key_for_remote_provider():
+    with pytest.raises(LLMError, match="clé API"):
+        LLMClient(config(api_key="")).chat([{"role": "user", "content": "x"}])
+
+
+def test_client_chat_non_streaming():
+    session = FakeSession([FakeResponse(200, {"choices": [{"message": {"content": "OK"}}]})])
+    assert LLMClient(config(), session).chat([{"role": "user", "content": "x"}]) == "OK"
+    assert session.calls[0][1]["json"]["model"] == "gpt-4o-mini"
+
+
+def test_client_streaming_collects_deltas():
+    lines = ['data: {"choices":[{"delta":{"content":"A"}}]}', "",
+             'data: {"choices":[{"delta":{"content":"B"}}]}', "", "data: [DONE]"]
+    session = FakeSession([FakeResponse(200, lines=lines)])
+    pieces = []
+    text = LLMClient(config(), session).chat([{"role": "user", "content": "x"}], stream=True,
+                                             on_delta=pieces.append)
+    assert text == "AB" and pieces == ["A", "B"]
+
+
+def test_client_retries_without_rejected_temperature():
+    rejected = FakeResponse(400, {"error": {"message": "Unsupported parameter: 'temperature'"}})
+    ok = FakeResponse(200, {"choices": [{"message": {"content": "OK"}}]})
+    session = FakeSession([rejected, ok])
+    client = LLMClient(config(provider="custom", api_url="http://x/v1"), session)
+    assert client.chat([{"role": "user", "content": "x"}]) == "OK"
+    assert "temperature" in session.calls[0][1]["json"]
+    assert "temperature" not in session.calls[1][1]["json"]
+
+
+def test_client_retries_transient_errors(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    session = FakeSession([FakeResponse(503, {"error": {"message": "busy"}}),
+                           FakeResponse(200, {"choices": [{"message": {"content": "OK"}}]})])
+    client = LLMClient(config(max_retries=1), session)
+    assert client.chat([{"role": "user", "content": "x"}]) == "OK"
+    assert len(session.calls) == 2
+
+
+def test_client_connection_error_message():
+    session = FakeSession([requests.exceptions.ConnectionError("refused")])
+    with pytest.raises(LLMError, match="Impossible de joindre"):
+        LLMClient(config(), session).chat([{"role": "user", "content": "x"}])
+
+
+def test_client_cancel_during_stream():
+    lines = ['data: {"choices":[{"delta":{"content":"A"}}]}', "",
+             'data: {"choices":[{"delta":{"content":"B"}}]}', ""]
+    session = FakeSession([FakeResponse(200, lines=lines)])
+    received = []
+
+    with pytest.raises(LLMCancelled):
+        LLMClient(config(), session).chat(
+            [{"role": "user", "content": "x"}], stream=True, on_delta=received.append,
+            should_cancel=lambda: bool(received))
+    assert received == ["A"]

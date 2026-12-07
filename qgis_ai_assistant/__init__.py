@@ -1,25 +1,21 @@
 """
-Package du plugin Assistant IA QGIS
+Package du plugin Assistant IA QGIS.
 
-Ce package contient tous les modules pour le plugin Assistant IA QGIS.
+QGIS appelle ``classFactory(iface)`` pour instancier le plugin. Les modules
+d'interface ne sont importés qu'à ce moment-là, ce qui garde le chargement léger.
 """
 
-# Importer les classes principales pour un accès plus facile
-from .qgis_ai_assistant import QGISAIAssistant, classFactory
-from .main_dialog import AIAssistantDialog
-from .settings_dialog import AISettingsDialog
-from .ai_engine import AIEngine, AIResponseProcessor
-from .project_analyzer import ProjectAnalyzer, LayerInfoProvider
-from .qgis_tools import QGISToolsExecutor, ToolCommandParser
-from .resources import ResourceManager, IconProvider
-from .conversation_manager import ConversationManager, Conversation
-from .http_client import HTTPClient, StreamingHTTPClient
-
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __author__ = "Équipe Assistant IA QGIS"
-__description__ = "Un assistant IA pour QGIS qui peut analyser des projets, exécuter des outils et répondre aux questions des utilisateurs"
+__description__ = ("Un assistant IA pour QGIS qui peut analyser des projets, exécuter des "
+                   "outils et répondre aux questions des utilisateurs")
 
-# Métadonnées du plugin
 PLUGIN_NAME = "Assistant IA QGIS"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = __version__
 PLUGIN_DESCRIPTION = __description__
+
+
+def classFactory(iface):  # noqa: N802 - nom imposé par QGIS
+    """Créer l'instance du plugin."""
+    from .qgis_ai_assistant import QGISAIAssistant
+    return QGISAIAssistant(iface)

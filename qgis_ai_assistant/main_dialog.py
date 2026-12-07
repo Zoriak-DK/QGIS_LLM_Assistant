@@ -1,835 +1,1342 @@
 """
-Dialogue principal pour l'Assistant IA QGIS.
+Interface de chat de l'Assistant IA QGIS.
 
-Ce dialogue fournit l'interface de chat où les utilisateurs peuvent interagir avec l'IA.
+Ce module fournit :
+- ``AIAssistantWidget`` : le widget de chat complet (onglets de conversations,
+  saisie, actions rapides, streaming, exécution de code) ;
+- ``AIAssistantDialog`` : une fenêtre flottante contenant ce widget ;
+- ``AIAssistantDockWidget`` : un panneau ancrable dans la fenêtre principale de QGIS.
 """
 
-import os
-import json
+import re
+import threading
 from datetime import datetime
-from qgis.PyQt.QtCore import (
-    Qt, QSize, pyqtSignal, QThread, QObject, QSettings, QCoreApplication
-)
+
+from qgis.PyQt.QtCore import Qt, QObject, QThread, QTimer, pyqtSignal, QCoreApplication
+from qgis.PyQt.QtGui import QFont, QGuiApplication, QTextDocument, QTextOption
 from qgis.PyQt.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QTextEdit, 
-    QLineEdit, QPushButton, QLabel, QSplitter,
-    QWidget, QScrollArea, QFrame, QMenu, QMessageBox,
-    QComboBox, QToolButton, QSizePolicy, QTabWidget, QTabBar,
-    QInputDialog, QFileDialog
+    QApplication, QCheckBox, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFrame,
+    QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QSizePolicy, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
-from qgis.PyQt.QtGui import (
-    QFont, QTextCursor, QTextCharFormat, QColor, 
-    QIcon, QPalette, QTextOption
-)
-from qgis.core import QgsProject, QgsMapLayer
-from .ai_engine import AIEngine
-from .project_analyzer import ProjectAnalyzer
-from .qgis_tools import QGISToolsExecutor
+from qgis.core import QgsProject
+
+from .code_runner import check_syntax, execute_code, extract_python_blocks, \
+    find_risky_operations
+from .config import PluginSettings
 from .conversation_manager import ConversationManager
+from .llm_client import LLMCancelled, LLMClient, LLMError
+from .project_analyzer import ProjectAnalyzer
+from .prompts import QUICK_PROMPTS, build_system_prompt, fix_request_prompt
+from .qgis_tools import QGISToolsExecutor
+from .utils import log, plugin_icon
+
+MESSAGE_STYLES = {
+    # (fond, bordure, texte)
+    "user": ("#e3f2fd", "#90caf9", "#0d2a4a"),
+    "assistant": ("#f7f7f7", "#dddddd", "#212121"),
+    "execution_ok": ("#eef8ee", "#a5d6a7", "#1b3d1d"),
+    "execution_error": ("#fdecea", "#ef9a9a", "#4a1410"),
+    "info": ("#fffaf0", "#ffe0a3", "#3d2f00"),
+    "error": ("#fdecea", "#ef9a9a", "#4a1410"),
+}
 
 
-class ChatMessageWidget(QWidget):
-    """Widget pour afficher un message de chat."""
-    
-    def __init__(self, message, is_user=False, timestamp=None, parent=None):
-        super().__init__(parent)
-        self.is_user = is_user
-        self.timestamp = timestamp or datetime.now()
-        self.message = message
-        
-        # Set up layout
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 5, 10, 5)
-        layout.setSpacing(10)
-        
-        # Message content
-        self.content_label = QLabel(message)
-        self.content_label.setWordWrap(True)
-        self.content_label.setTextFormat(Qt.TextFormat.RichText)
-        
-        # Set message styling based on sender
-        if is_user:
-            # User message styling
-            self.content_label.setStyleSheet("""
-                QLabel {
-                    background-color: #e3f2fd;
-                    color: #1976d2;
-                    padding: 10px;
-                    border-radius: 15px;
-                    margin: 0px;
-                }
-            """)
-            layout.setAlignment(Qt.AlignmentFlag.AlignRight)
-        else:
-            # AI message styling
-            self.content_label.setStyleSheet("""
-                QLabel {
-                    background-color: #f5f5f5;
-                    color: #424242;
-                    padding: 10px;
-                    border-radius: 15px;
-                    margin: 0px;
-                }
-            """)
-            layout.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        
-        # Add timestamp
-        timestamp_str = self.timestamp.strftime("%H:%M:%S")
-        timestamp_label = QLabel(timestamp_str)
-        timestamp_label.setStyleSheet("color: #9e9e9e; font-size: 10px;")
-        
-        # Vertical layout for content and timestamp
-        v_layout = QVBoxLayout()
-        v_layout.addWidget(self.content_label)
-        v_layout.addWidget(timestamp_label)
-        v_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        v_layout.setSpacing(2)
-        v_layout.setContentsMargins(0, 0, 0, 0)
-        
-        # Add to main layout
-        layout.addLayout(v_layout)
-        
-        # Set size policy
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+def markdown_to_html(text):
+    """
+    Convertir du Markdown en HTML affichable par un QLabel.
+
+    Les blocs de code sont repliés à la largeur disponible et légèrement ombrés,
+    au lieu de déborder de la bulle.
+    """
+    document = QTextDocument()
+    document.setMarkdown(text or "")
+    html = document.toHtml()
+    html = re.sub(r'<body style="[^"]*">', "<body>", html, count=1)
+    return html.replace(
+        '<pre style="',
+        '<pre style=" white-space:pre-wrap; background-color:rgba(127,127,127,0.12);')
 
 
-class ChatArea(QScrollArea):
-    """Zone de chat défilable pour les messages."""
-    
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        
-        # Content widget
-        self.content_widget = QWidget()
-        self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(0, 0, 0, 0)
-        self.content_layout.setSpacing(10)
-        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.content_layout.addStretch()
-        
-        self.setWidget(self.content_widget)
-        
-        # Messages list
-        self.messages = []
-    
-    def add_message(self, message, is_user=False, timestamp=None):
-        """Ajouter un message au chat."""
-        message_widget = ChatMessageWidget(message, is_user, timestamp)
-        self.content_layout.insertWidget(
-            self.content_layout.count() - 1, 
-            message_widget
-        )
-        self.messages.append({
-            'message': message,
-            'is_user': is_user,
-            'timestamp': timestamp or datetime.now(),
-            'widget': message_widget
-        })
-        
-        # Auto-scroll to bottom
-        self.ensureVisible(0, self.widget().height(), 0, 0)
-    
-    def clear_messages(self):
-        """Effacer tous les messages du chat."""
-        # Remove all widgets except the stretch
-        for i in reversed(range(self.content_layout.count())):
-            widget = self.content_layout.itemAt(i).widget()
-            if widget:
-                widget.deleteLater()
-        
-        self.messages = []
-    
-    def load_conversation(self, conversation):
-        """Charger une conversation existante."""
-        self.clear_messages()
-        
-        for msg in conversation.messages:
-            self.add_message(
-                msg['content'],
-                msg['is_user'],
-                msg['timestamp']
+def set_label_content(label, text, fmt):
+    """Afficher ``text`` dans ``label`` selon son format (plain, markdown, html)."""
+    if fmt == "plain":
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setText(text or "")
+    elif fmt == "html":
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setText(text or "")
+    else:
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setText(markdown_to_html(text))
+
+
+# ---------------------------------------------------------------------------
+# Thread de génération
+# ---------------------------------------------------------------------------
+
+class ChatWorker(QObject):
+    """Effectue l'appel au modèle dans un thread séparé."""
+
+    delta = pyqtSignal(int, str)
+    finished = pyqtSignal(int, str)
+    failed = pyqtSignal(int, str)
+    cancelled = pyqtSignal(int)
+    done = pyqtSignal()
+
+    def __init__(self, request_id, config, history, stream):
+        super().__init__()
+        self.request_id = request_id
+        self.config = config
+        self.history = history
+        self.stream = stream
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        self._cancel.set()
+
+    def run(self):
+        try:
+            text = LLMClient(self.config).chat(
+                self.history,
+                stream=self.stream,
+                on_delta=lambda piece: self.delta.emit(self.request_id, piece),
+                should_cancel=self._cancel.is_set,
             )
-
-
-class ConversationTabWidget(QTabWidget):
-    """Widget d'onglets pour gérer plusieurs conversations."""
-    
-    def __init__(self, conversation_manager, parent=None):
-        super().__init__(parent)
-        self.conversation_manager = conversation_manager
-        self.tab_data = {}  # Map tab index to conversation ID
-        
-        # Custom tab bar for better styling
-        self.setTabBar(ConversationTabBar(self))
-        
-        # Connect signals
-        self.conversation_manager.conversation_created.connect(
-            self._on_conversation_created
-        )
-        self.conversation_manager.conversation_switched.connect(
-            self._on_conversation_switched
-        )
-        self.conversation_manager.conversation_deleted.connect(
-            self._on_conversation_deleted
-        )
-        self.conversation_manager.conversation_updated.connect(
-            self._on_conversation_updated
-        )
-        
-        # Create initial tabs
-        self._update_tabs()
-        
-        # Set tabs closable
-        self.setTabsClosable(True)
-        self.setMovable(True)
-        
-        # Connect tab signals
-        self.tabCloseRequested.connect(self._on_tab_close_requested)
-        self.currentChanged.connect(self._on_tab_changed)
-    
-    def _update_tabs(self):
-        """Mettre à jour les onglets en fonction des conversations."""
-        # Block signals to prevent multiple updates
-        self.blockSignals(True)
-        
-        # Clear existing tabs
-        self.clear()
-        self.tab_data = {}
-        
-        # Create tabs for each conversation
-        for i, conv in enumerate(self.conversation_manager.get_all_conversations()):
-            self._add_tab_for_conversation(conv, i)
-        
-        # Set current tab based on active conversation
-        if self.conversation_manager.current_conversation:
-            for i, conv in enumerate(self.conversation_manager.get_all_conversations()):
-                if conv.id == self.conversation_manager.current_conversation.id:
-                    self.setCurrentIndex(i)
-                    break
-        
-        self.blockSignals(False)
-    
-    def _add_tab_for_conversation(self, conv, index):
-        """Ajouter un onglet pour une conversation."""
-        # Create chat area for this conversation
-        chat_area = ChatArea()
-        
-        # Load conversation messages
-        chat_area.load_conversation(conv)
-        
-        # Add tab
-        self.addTab(chat_area, conv.title)
-        self.tab_data[index] = conv.id
-        
-        # Set tab tooltip
-        self.setTabToolTip(index, f"Conversation: {conv.title}\nCréée: {conv.created_at.strftime('%Y-%m-%d %H:%M')}")
-    
-    def _on_conversation_created(self, conv):
-        """Handler pour la création d'une nouvelle conversation."""
-        self._update_tabs()
-        
-        # Switch to the new conversation
-        for i, c in enumerate(self.conversation_manager.get_all_conversations()):
-            if c.id == conv.id:
-                self.setCurrentIndex(i)
-                break
-    
-    def _on_conversation_switched(self, conv):
-        """Handler pour le changement de conversation."""
-        # Update tabs
-        self._update_tabs()
-    
-    def _on_conversation_deleted(self, conv_id):
-        """Handler pour la suppression d'une conversation."""
-        self._update_tabs()
-    
-    def _on_conversation_updated(self, conv):
-        """Handler pour la mise à jour d'une conversation."""
-        # Find the tab for this conversation and update it
-        for i in range(self.count()):
-            tab_conv_id = self.tab_data.get(i)
-            if tab_conv_id == conv.id:
-                # Update tab title if changed
-                if self.tabText(i) != conv.title:
-                    self.setTabText(i, conv.title)
-                break
-    
-    def _on_tab_close_requested(self, index):
-        """Handler pour la fermeture d'un onglet."""
-        conv_id = self.tab_data.get(index)
-        if conv_id:
-            # Confirm deletion if it's not the only conversation
-            if len(self.conversation_manager.get_all_conversations()) > 1:
-                reply = QMessageBox.question(
-                    self,
-                    self.tr("Supprimer la conversation"),
-                    self.tr("Voulez-vous vraiment supprimer cette conversation ?"),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                )
-                if reply == QMessageBox.StandardButton.Yes:
-                    self.conversation_manager.delete_conversation(conv_id)
+            if self._cancel.is_set():
+                self.cancelled.emit(self.request_id)
             else:
-                # Just clear the conversation
-                self.conversation_manager.clear_all_conversations()
-    
-    def _on_tab_changed(self, index):
-        """Handler pour le changement d'onglet."""
-        conv_id = self.tab_data.get(index)
-        if conv_id:
-            self.conversation_manager.switch_conversation(conv_id)
-    
-    def get_current_chat_area(self):
-        """Obtenir la zone de chat de l'onglet actuel."""
-        return self.currentWidget()
-    
-    def get_current_conversation_id(self):
-        """Obtenir l'ID de la conversation actuelle."""
-        return self.tab_data.get(self.currentIndex())
-    
-    def tr(self, message):
-        """Traduction d'un message."""
-        return QCoreApplication.translate('ConversationTabWidget', message)
+                self.finished.emit(self.request_id, text)
+        except LLMCancelled:
+            self.cancelled.emit(self.request_id)
+        except LLMError as exc:
+            self.failed.emit(self.request_id, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(self.request_id, f"Erreur inattendue : {exc}")
+        finally:
+            # Revenir dans le thread principal pour y être détruit proprement
+            app = QCoreApplication.instance()
+            if app is not None:
+                self.moveToThread(app.thread())
+            self.done.emit()
 
 
-class ConversationTabBar(QTabBar):
-    """Barre d'onglets personnalisée pour les conversations."""
-    
+class _ThreadRegistry(QObject):
+    """
+    Garde une référence aux threads en cours jusqu'à leur fin réelle.
+
+    Qt fait planter l'application si un QThread est détruit pendant son exécution :
+    les threads ne sont donc libérés qu'après ``wait()``, dans le thread principal.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._entries = {}
+
+    def start(self, worker):
+        thread = QThread()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.done.connect(thread.quit)
+        thread.finished.connect(self._release_finished)
+        self._entries[id(thread)] = (thread, worker)
+        thread.start()
+        return thread
+
+    def _release_finished(self):
+        for key, (thread, _worker) in list(self._entries.items()):
+            if thread.isFinished():
+                thread.wait()
+                del self._entries[key]
+
+    def cancel_all(self, wait_ms=2000):
+        """Annuler les requêtes en cours et attendre brièvement leur fin."""
+        for thread, worker in list(self._entries.values()):
+            worker.cancel()
+        for thread, _worker in list(self._entries.values()):
+            thread.wait(wait_ms)
+        self._release_finished()
+
+    def running_count(self):
+        return len(self._entries)
+
+
+_REGISTRY = None
+
+
+def thread_registry():
+    """Registre global des threads de génération (créé dans le thread principal)."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        _REGISTRY = _ThreadRegistry()
+    return _REGISTRY
+
+
+def start_worker(worker):
+    """Démarrer un worker dans un nouveau QThread géré automatiquement."""
+    return thread_registry().start(worker)
+
+
+# ---------------------------------------------------------------------------
+# Widgets de chat
+# ---------------------------------------------------------------------------
+
+class ChatInput(QPlainTextEdit):
+    """Zone de saisie multiligne : Entrée envoie, Maj+Entrée insère un saut de ligne."""
+
+    submitted = pyqtSignal()
+    history_up = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.parent_tab_widget = parent
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setTabChangesFocus(True)
+        self.setMinimumHeight(48)
+        self.setMaximumHeight(140)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                self.submitted.emit()
+                return
+        if key == Qt.Key.Key_Up and not self.toPlainText():
+            self.history_up.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class MessageBubble(QFrame):
+    """Affichage d'un message (bulle) avec ses actions."""
+
+    run_code_requested = pyqtSignal(str)
+    fix_requested = pyqtSignal()
+
+    def __init__(self, message, allow_code=True, parent=None):
+        super().__init__(parent)
+        self.message = message
+        self.allow_code = allow_code
+        self.setObjectName("messageBubble")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(4)
+
+        self.header = QLabel()
+        self.header.setStyleSheet("color: #757575; font-size: 10px; background: transparent;"
+                                  " border: none;")
+        layout.addWidget(self.header)
+
+        self.body = QLabel()
+        self.body.setWordWrap(True)
+        self.body.setOpenExternalLinks(True)
+        self.body.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+        )
+        self.body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self.body.setMinimumWidth(50)
+        self.body.setStyleSheet("background: transparent; border: none;")
+        layout.addWidget(self.body)
+
+        self.actions_layout = QHBoxLayout()
+        self.actions_layout.setContentsMargins(0, 0, 0, 0)
+        self.actions_layout.setSpacing(4)
+        layout.addLayout(self.actions_layout)
+
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
-    
+        self.body.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.body.customContextMenuRequested.connect(self._show_context_menu)
+
+        self.update_message(message)
+
+    def _style_key(self):
+        kind = self.message.get("kind", "chat")
+        if self.message.get("is_user"):
+            return "user"
+        if kind == "execution":
+            success = (self.message.get("meta") or {}).get("success", True)
+            return "execution_ok" if success else "execution_error"
+        if kind in ("info", "error"):
+            return kind
+        return "assistant"
+
+    def update_message(self, message):
+        """Mettre à jour le contenu (et les actions) de la bulle."""
+        self.message = message
+        background, border, text = MESSAGE_STYLES[self._style_key()]
+        self.setStyleSheet(
+            f"QFrame#messageBubble {{ background-color: {background}; "
+            f"border: 1px solid {border}; border-radius: 10px; }}"
+            f" QLabel {{ color: {text}; }}"
+        )
+
+        timestamp = message.get("timestamp") or datetime.now()
+        author = {
+            "user": self.tr("Vous"),
+            "execution_ok": self.tr("Exécution du code"),
+            "execution_error": self.tr("Exécution du code"),
+            "info": self.tr("Information"),
+            "error": self.tr("Erreur"),
+        }.get(self._style_key(), self.tr("Assistant IA"))
+        self.header.setText(f"{author} · {timestamp.strftime('%H:%M:%S')}")
+
+        set_label_content(self.body, message.get("content"), message.get("format", "markdown"))
+        self._rebuild_actions()
+
+    def set_streaming_text(self, text):
+        """Afficher un texte partiel pendant le streaming."""
+        set_label_content(self.body, text + " ▍", "markdown")
+
+    def _rebuild_actions(self):
+        while self.actions_layout.count():
+            item = self.actions_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+        message = self.message
+        kind = message.get("kind", "chat")
+        has_actions = False
+
+        if not message.get("is_user") and kind == "chat" and self.allow_code:
+            blocks = extract_python_blocks(message.get("content") or "")
+            for index, block in enumerate(blocks, start=1):
+                label = self.tr("▶ Exécuter le code") if len(blocks) == 1 \
+                    else self.tr("▶ Exécuter le bloc {}").format(index)
+                button = self._make_button(label, self.tr("Exécuter ce code Python dans QGIS"))
+                button.clicked.connect(
+                    lambda _=False, code=block.code: self.run_code_requested.emit(code))
+                self.actions_layout.addWidget(button)
+                copy_button = self._make_button(self.tr("Copier le code"))
+                copy_button.clicked.connect(
+                    lambda _=False, code=block.code: QApplication.clipboard().setText(code))
+                self.actions_layout.addWidget(copy_button)
+                has_actions = True
+
+        if kind == "execution" and not (message.get("meta") or {}).get("success", True):
+            button = self._make_button(self.tr("🛠 Demander une correction à l'IA"))
+            button.clicked.connect(self.fix_requested.emit)
+            self.actions_layout.addWidget(button)
+            has_actions = True
+
+        if has_actions:
+            self.actions_layout.addStretch()
+
+    def _make_button(self, text, tooltip=""):
+        button = QToolButton()
+        button.setText(text)
+        button.setToolTip(tooltip or text)
+        button.setAutoRaise(False)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
     def _show_context_menu(self, pos):
-        """Afficher le menu contextuel."""
-        tab_index = self.tabAt(pos)
-        if tab_index < 0:
-            return
-        
         menu = QMenu(self)
-        
-        # Rename action
-        rename_action = menu.addAction(self.tr("Renommer la conversation"))
-        rename_action.triggered.connect(lambda: self._rename_tab(tab_index))
-        
-        # Export action
-        export_action = menu.addAction(self.tr("Exporter la conversation"))
-        export_action.triggered.connect(lambda: self._export_tab(tab_index))
-        
-        # Close action
-        close_action = menu.addAction(self.tr("Fermer la conversation"))
-        close_action.triggered.connect(lambda: self.parent_tab_widget._on_tab_close_requested(tab_index))
-        
-        # Show menu
-        menu.exec_(self.viewport().mapToGlobal(pos))
-    
-    def _rename_tab(self, index):
-        """Renommer un onglet."""
-        conv_id = self.parent_tab_widget.tab_data.get(index)
-        if conv_id:
-            new_title, ok = QInputDialog.getText(
-                self,
-                self.tr("Renommer la conversation"),
-                self.tr("Nouveau titre :"),
-                text=self.parent_tab_widget.tabText(index)
-            )
-            if ok and new_title:
-                self.parent_tab_widget.conversation_manager.rename_conversation(
-                    conv_id, new_title
-                )
-    
-    def _export_tab(self, index):
-        """Exporter une conversation."""
-        conv_id = self.parent_tab_widget.tab_data.get(index)
-        if conv_id:
-            # Get filepath for export
-            filepath, _ = QFileDialog.getSaveFileName(
-                self,
-                self.tr("Exporter la conversation"),
-                "",
-                self.tr("Fichiers JSON (*.json)")
-            )
-            
-            if filepath:
-                self.parent_tab_widget.conversation_manager.export_conversation(
-                    conv_id, filepath
-                )
-                QMessageBox.information(
-                    self,
-                    self.tr("Export successful"),
-                    self.tr("La conversation a été exportée avec succès.")
-                )
-    
-    def tr(self, message):
-        """Traduction d'un message."""
-        return QCoreApplication.translate('ConversationTabBar', message)
+        selected = self.body.selectedText()
+        if selected:
+            menu.addAction(self.tr("Copier la sélection"),
+                           lambda: QApplication.clipboard().setText(selected))
+        menu.addAction(self.tr("Copier le message"),
+                       lambda: QApplication.clipboard().setText(self.message.get("content", "")))
+        sender = self.sender()
+        menu.exec((sender or self).mapToGlobal(pos))
 
 
-class AIResponseWorker(QObject):
-    """Thread worker pour la génération de réponses IA."""
-    
-    finished = pyqtSignal(str)
-    error = pyqtSignal(str)
-    partial_response = pyqtSignal(str)
-    
-    def __init__(self, prompt, settings):
-        super().__init__()
-        self.prompt = prompt
-        self.settings = settings
-    
-    def run(self):
-        """Exécuter la génération de réponse IA."""
-        try:
-            # Initialize AI engine
-            ai_engine = AIEngine(self.settings)
-            
-            # Get response from AI
-            response = ai_engine.get_response(self.prompt)
-            
-            self.finished.emit(response)
-            
-        except Exception as e:
-            self.error.emit(str(e))
+class ChatView(QScrollArea):
+    """Zone défilante affichant les messages d'une conversation."""
+
+    run_code_requested = pyqtSignal(str)
+    fix_requested = pyqtSignal()
+
+    def __init__(self, conv_id, parent=None):
+        super().__init__(parent)
+        self.conv_id = conv_id
+        self.loaded = False
+        self.allow_code = True
+        self._bubbles = {}
+
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        container = QWidget()
+        self.layout_ = QVBoxLayout(container)
+        self.layout_.setContentsMargins(8, 8, 8, 8)
+        self.layout_.setSpacing(8)
+        self.welcome = QLabel()
+        self.welcome.setWordWrap(True)
+        self.welcome.setTextFormat(Qt.TextFormat.RichText)
+        self.welcome.setStyleSheet("color: palette(text); padding: 12px;")
+        self.welcome.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self.layout_.addWidget(self.welcome)
+        self.layout_.addStretch()
+        self.setWidget(container)
+
+    def set_welcome(self, html):
+        self.welcome.setText(html)
+
+    def load(self, conversation, allow_code=True):
+        """(Re)charger tous les messages de la conversation."""
+        self.allow_code = allow_code
+        self.clear()
+        for message in conversation.messages:
+            self.add_message(message, scroll=False)
+        self.loaded = True
+        self._update_welcome()
+        self.scroll_to_bottom()
+
+    def clear(self):
+        for bubble in list(self._bubbles.values()):
+            self._remove_row(bubble)
+        self._bubbles = {}
+        self._update_welcome()
+
+    def add_message(self, message, scroll=True):
+        bubble = MessageBubble(message, allow_code=self.allow_code)
+        bubble.run_code_requested.connect(self.run_code_requested)
+        bubble.fix_requested.connect(self.fix_requested)
+        self._insert_row(bubble, message.get("is_user", False))
+        self._bubbles[message["id"]] = bubble
+        self._update_welcome()
+        if scroll:
+            self.scroll_to_bottom()
+        return bubble
+
+    def message_ids(self):
+        return self._bubbles.keys()
+
+    def add_streaming_bubble(self):
+        """Ajouter une bulle provisoire pour la réponse en cours."""
+        message = {"id": "__streaming__", "content": self.tr("_Réflexion en cours…_"),
+                   "is_user": False, "kind": "chat", "format": "markdown",
+                   "timestamp": datetime.now()}
+        bubble = MessageBubble(message, allow_code=False)
+        self._insert_row(bubble, False)
+        self._update_welcome(force_hide=True)
+        self.scroll_to_bottom()
+        return bubble
+
+    def remove_bubble(self, bubble):
+        if bubble is not None:
+            self._remove_row(bubble)
+        self._update_welcome()
+
+    def _insert_row(self, bubble, is_user):
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        if is_user:
+            row_layout.addStretch(1)
+            row_layout.addWidget(bubble, 6)
+        else:
+            row_layout.addWidget(bubble, 12)
+            row_layout.addStretch(1)
+        bubble.row_widget = row
+        self.layout_.insertWidget(self.layout_.count() - 1, row)
+
+    def _remove_row(self, bubble):
+        row = getattr(bubble, "row_widget", None)
+        if row is not None:
+            self.layout_.removeWidget(row)
+            row.deleteLater()
+
+    def _update_welcome(self, force_hide=False):
+        self.welcome.setVisible(not force_hide and not self._bubbles)
+
+    def is_near_bottom(self):
+        bar = self.verticalScrollBar()
+        return bar.value() >= bar.maximum() - 60
+
+    def scroll_to_bottom(self):
+        QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(
+            self.verticalScrollBar().maximum()))
 
 
-class AIAssistantDialog(QDialog):
+class CodeConfirmDialog(QDialog):
+    """Demande de confirmation (avec possibilité d'édition) avant d'exécuter du code."""
+
+    def __init__(self, code, risks, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Exécuter le code proposé par l'IA ?"))
+        self.resize(720, 480)
+        layout = QVBoxLayout(self)
+
+        intro = QLabel(self.tr(
+            "Vérifiez le code avant de l'exécuter. Il s'exécutera dans QGIS avec vos droits "
+            "et peut modifier votre projet ou vos données. Vous pouvez le modifier ci-dessous."))
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        if risks:
+            warning = QLabel(self.tr("⚠️ Opérations sensibles détectées : {}").format(
+                ", ".join(risks)))
+            warning.setWordWrap(True)
+            warning.setStyleSheet("color: #b45309; font-weight: bold;")
+            layout.addWidget(warning)
+
+        self.editor = QPlainTextEdit(code)
+        font = QFont("monospace")
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        self.editor.setFont(font)
+        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(self.editor, 1)
+
+        buttons = QDialogButtonBox()
+        run_button = buttons.addButton(self.tr("Exécuter"),
+                                       QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(self.tr("Annuler"), QDialogButtonBox.ButtonRole.RejectRole)
+        run_button.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def code(self):
+        return self.editor.toPlainText()
+
+
+# ---------------------------------------------------------------------------
+# Widget principal
+# ---------------------------------------------------------------------------
+
+class AIAssistantWidget(QWidget):
     """
-    Dialogue principal pour l'Assistant IA QGIS.
-    
-    Ce dialogue fournit une interface de chat où les utilisateurs peuvent :
-    - Envoyer des messages à l'IA
-    - Recevoir des réponses de l'IA
-    - Exécuter des outils QGIS via l'IA
-    - Analyser le projet QGIS actuel
-    - Gérer plusieurs conversations simultanément
+    Widget de chat de l'Assistant IA QGIS.
+
+    Il permet de :
+    - converser avec un modèle de langage (avec historique et contexte du projet) ;
+    - suivre la réponse en direct (streaming) et l'interrompre ;
+    - exécuter le code PyQGIS proposé par l'IA, après confirmation ;
+    - gérer plusieurs conversations (onglets), les exporter et les importer.
     """
-    
+
+    settings_requested = pyqtSignal()
+
     def __init__(self, iface, settings, parent=None):
         super().__init__(parent)
         self.iface = iface
         self.settings = settings
-        self.project = QgsProject.instance()
-        
-        # Initialize components
-        self.ai_engine = AIEngine(settings)
+        self.prefs = PluginSettings(settings)
+
         self.project_analyzer = ProjectAnalyzer(iface)
         self.tools_executor = QGISToolsExecutor(iface)
-        
-        # Initialize conversation manager
         self.conversation_manager = ConversationManager(settings)
-        
-        # Setup UI
+
+        self._views = {}
+        self._request_counter = 0
+        self._active_request = None   # (request_id, conv_id)
+        self._active_worker = None
+        self._live_bubble = None
+        self._live_text = ""
+        self._sent_history = []
+
         self._setup_ui()
         self._setup_connections()
-        
-        # Worker thread
-        self.worker_thread = None
-        self.worker = None
-        
-        # Load window state
-        self._load_window_state()
-    
+        self._build_tabs()
+        self.reload_settings()
+
+    # -- Construction de l'interface -------------------------------------------
+
     def _setup_ui(self):
-        """Configurer l'interface utilisateur."""
-        self.setMinimumSize(900, 700)
-        self.setWindowTitle(self.tr("Assistant IA QGIS"))
-        self.setWindowIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'icon.svg'
-            )
-        ))
-        
-        # Main layout
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-        
-        # Conversation tabs
-        self.conversation_tabs = ConversationTabWidget(
-            self.conversation_manager,
-            parent=self
-        )
-        
-        # Input area
-        input_widget = QWidget()
-        input_layout = QHBoxLayout(input_widget)
-        input_layout.setContentsMargins(10, 10, 10, 10)
-        input_layout.setSpacing(10)
-        
-        # Input field
-        self.input_field = QLineEdit()
-        self.input_field.setPlaceholderText(self.tr("Tapez votre message ici..."))
-        self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.input_field.setMinimumHeight(40)
-        
-        # Send button
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+
+        # Barre d'actions
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(2)
+        self.new_conv_button = self._tool_button("new.svg", self.tr("Nouvelle conversation"))
+        self.analyze_button = self._tool_button("analyze.svg", self.tr("Analyser le projet"))
+        self.tools_button = self._tool_button("tools.svg", self.tr("Outils disponibles"))
+        self.suggestions_button = self._tool_button(None, self.tr("Suggestions"))
+        self.suggestions_button.setText(self.tr("Suggestions"))
+        self.suggestions_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.suggestions_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.suggestions_button.setMenu(self._build_suggestions_menu())
+        self.regenerate_button = self._tool_button(None, self.tr("Régénérer la dernière réponse"))
+        self.regenerate_button.setText("↻")
+        self.more_button = self._tool_button(None, self.tr("Plus d'actions"))
+        self.more_button.setText("⋯")
+        self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.more_button.setMenu(self._build_more_menu())
+        self.settings_button = self._tool_button("settings.svg", self.tr("Paramètres"))
+
+        for button in (self.new_conv_button, self.analyze_button, self.tools_button,
+                       self.suggestions_button, self.regenerate_button):
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+        toolbar.addWidget(self.more_button)
+        toolbar.addWidget(self.settings_button)
+        layout.addLayout(toolbar)
+
+        # Onglets de conversations
+        self.tabs = QTabWidget()
+        self.tabs.setTabBar(ConversationTabBar(self))
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        layout.addWidget(self.tabs, 1)
+
+        # Ligne d'options
+        options = QHBoxLayout()
+        self.context_checkbox = QCheckBox(self.tr("Contexte du projet"))
+        self.context_checkbox.setToolTip(self.tr(
+            "Joindre automatiquement une description du projet (couches, champs, SCR, "
+            "couche active, sélection) à chaque requête"))
+        self.model_label = QLabel()
+        self.model_label.setStyleSheet("color: #757575;")
+        self.model_label.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        options.addWidget(self.context_checkbox)
+        options.addStretch()
+        options.addWidget(self.model_label)
+        layout.addLayout(options)
+
+        # Saisie
+        input_row = QHBoxLayout()
+        self.input_field = ChatInput()
+        self.input_field.setPlaceholderText(self.tr(
+            "Posez une question ou demandez une action… (Entrée pour envoyer, "
+            "Maj+Entrée pour un saut de ligne)"))
         self.send_button = QPushButton(self.tr("Envoyer"))
-        self.send_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'send.svg'
-            )
-        ))
-        self.send_button.setFixedSize(100, 40)
-        
-        # Action buttons
-        self.new_conv_button = QPushButton(self.tr("Nouvelle conversation"))
-        self.new_conv_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'tools.svg'
-            )
-        ))
-        self.new_conv_button.setToolTip(self.tr("Créer une nouvelle conversation"))
-        
-        self.analyze_button = QPushButton(self.tr("Analyser le projet"))
-        self.analyze_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'analyze.svg'
-            )
-        ))
-        self.analyze_button.setToolTip(self.tr("Analyser le projet QGIS actuel"))
-        
-        self.tools_button = QPushButton(self.tr("Outils disponibles"))
-        self.tools_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'tools.svg'
-            )
-        ))
-        self.tools_button.setToolTip(self.tr("Afficher les outils QGIS disponibles"))
-        
-        self.clear_button = QPushButton(self.tr("Effacer"))
-        self.clear_button.setIcon(QIcon(
-            os.path.join(
-                os.path.dirname(__file__), 
-                'icons', 
-                'clear.svg'
-            )
-        ))
-        self.clear_button.setToolTip(self.tr("Effacer l'historique de la conversation actuelle"))
-        
-        # Add widgets to input layout
-        input_layout.addWidget(self.input_field)
-        input_layout.addWidget(self.send_button)
-        
-        # Action buttons layout
-        actions_layout = QHBoxLayout()
-        actions_layout.addWidget(self.new_conv_button)
-        actions_layout.addWidget(self.analyze_button)
-        actions_layout.addWidget(self.tools_button)
-        actions_layout.addWidget(self.clear_button)
-        actions_layout.addStretch()
-        
-        # Add to main layout
-        main_layout.addWidget(self.conversation_tabs, 1)
-        main_layout.addLayout(actions_layout)
-        main_layout.addWidget(input_widget)
-        
-        # Add welcome message to current conversation
-        self._add_welcome_message()
-    
-    def _add_welcome_message(self):
-        """Ajouter un message de bienvenue."""
-        if self.conversation_manager.current_conversation:
-            welcome_msg = self.tr("""
-            <h2>Bienvenue dans l'Assistant IA QGIS !</h2>
-            <p>Je peux vous aider avec :</p>
-            <ul>
-                <li>Analyser votre projet QGIS</li>
-                <li>Exécuter des outils et algorithmes de traitement QGIS</li>
-                <li>Répondre à vos questions sur les SIG et QGIS</li>
-                <li>Fournir des conseils sur l'analyse spatiales</li>
-            </ul>
-            <p><em>Tapez votre question ou demande ci-dessous, ou utilisez les boutons pour analyser votre projet ou voir les outils disponibles.</em></p>
-            """)
-            self.conversation_manager.add_message_to_current(welcome_msg, is_user=False)
-    
+        self.send_button.setIcon(plugin_icon("send.svg"))
+        self.send_button.setMinimumHeight(48)
+        input_row.addWidget(self.input_field, 1)
+        input_row.addWidget(self.send_button)
+        layout.addLayout(input_row)
+
+        self.status_label = QLabel()
+        self.status_label.setStyleSheet("color: #757575; font-size: 11px;")
+        layout.addWidget(self.status_label)
+
+    def _tool_button(self, icon, tooltip):
+        button = QToolButton()
+        if icon:
+            button.setIcon(plugin_icon(icon))
+        button.setToolTip(tooltip)
+        button.setAutoRaise(True)
+        return button
+
+    def _build_suggestions_menu(self):
+        menu = QMenu(self)
+        for label, prompt, send_now in QUICK_PROMPTS:
+            action = menu.addAction(self.tr(label))
+            action.triggered.connect(
+                lambda _=False, p=prompt, s=send_now: self._use_quick_prompt(p, s))
+        return menu
+
+    def _build_more_menu(self):
+        menu = QMenu(self)
+        menu.addAction(self.tr("Exporter en Markdown…"), lambda: self.export_current("md"))
+        menu.addAction(self.tr("Exporter en JSON…"), lambda: self.export_current("json"))
+        menu.addAction(self.tr("Importer une conversation…"), self.import_conversation)
+        menu.addSeparator()
+        menu.addAction(self.tr("Renommer la conversation…"),
+                       lambda: self.rename_conversation(self.current_conv_id()))
+        menu.addAction(self.tr("Effacer la conversation"), self._clear_current_conversation)
+        menu.addAction(self.tr("Supprimer toutes les conversations…"),
+                       self._delete_all_conversations)
+        return menu
+
     def _setup_connections(self):
-        """Configurer les connexions des signaux."""
-        self.send_button.clicked.connect(self._send_message)
-        self.input_field.returnPressed.connect(self._send_message)
+        self.send_button.clicked.connect(self._on_send_clicked)
+        self.input_field.submitted.connect(self._on_send_clicked)
+        self.input_field.history_up.connect(self._recall_last_message)
         self.analyze_button.clicked.connect(self._analyze_project)
         self.tools_button.clicked.connect(self._show_available_tools)
-        self.clear_button.clicked.connect(self._clear_current_conversation)
         self.new_conv_button.clicked.connect(self._create_new_conversation)
-        
-        # Connect to conversation manager signals
-        self.conversation_manager.conversation_switched.connect(
-            self._on_conversation_switched
-        )
-        self.conversation_manager.conversation_updated.connect(
-            self._update_current_chat_area
-        )
-    
-    def _send_message(self):
-        """Envoyer un message à l'IA."""
-        text = self.input_field.text().strip()
+        self.regenerate_button.clicked.connect(self.regenerate_last_response)
+        self.settings_button.clicked.connect(self.settings_requested)
+        self.context_checkbox.toggled.connect(
+            lambda checked: self.prefs.set("include_project_context", checked))
+
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabCloseRequested.connect(self._on_tab_close_requested)
+
+        manager = self.conversation_manager
+        manager.conversation_created.connect(self._on_conversation_created)
+        manager.conversation_switched.connect(self._on_conversation_switched)
+        manager.conversation_deleted.connect(self._on_conversation_deleted)
+        manager.conversation_updated.connect(self._on_conversation_updated)
+        manager.message_added.connect(self._on_message_added)
+
+    # -- Paramètres --------------------------------------------------------------
+
+    def reload_settings(self):
+        """Relire les paramètres (après modification dans le dialogue des paramètres)."""
+        self.context_checkbox.blockSignals(True)
+        self.context_checkbox.setChecked(self.prefs.get_bool("include_project_context"))
+        self.context_checkbox.blockSignals(False)
+        self.model_label.setText(self.prefs.model_label())
+        self.model_label.setToolTip(self.tr("Modèle utilisé — modifiable dans les paramètres"))
+
+        allow_code = self.prefs.get_bool("enable_code_execution")
+        for conv_id, view in self._views.items():
+            view.set_welcome(self._welcome_html())
+            if view.loaded and view.allow_code != allow_code:
+                conv = self.conversation_manager.get_conversation(conv_id)
+                if conv:
+                    view.load(conv, allow_code)
+        self._update_status_idle()
+
+    def _welcome_html(self):
+        html = self.tr(
+            "<h3>Bienvenue dans l'Assistant IA QGIS</h3>"
+            "<p>Je peux vous aider à :</p><ul>"
+            "<li>comprendre et analyser votre projet (couches, champs, SCR) ;</li>"
+            "<li>écrire des expressions QGIS et du code PyQGIS ;</li>"
+            "<li>lancer des géotraitements : le code proposé peut être exécuté "
+            "en un clic, après confirmation ;</li>"
+            "<li>répondre à vos questions sur les SIG et QGIS.</li></ul>"
+            "<p><i>Astuce : le menu <b>Suggestions</b> propose des demandes prêtes à "
+            "l'emploi.</i></p>")
+        try:
+            LLMClient(self.prefs.llm_config()).check_config()
+        except LLMError as exc:
+            html += "<p style='color:#b45309'><b>⚠ {}</b></p>".format(exc)
+        return html
+
+    def _update_status_idle(self):
+        if self._active_request is None:
+            self.status_label.setText("")
+
+    # -- Onglets ---------------------------------------------------------------
+
+    def _build_tabs(self):
+        self.tabs.blockSignals(True)
+        for conv in self.conversation_manager.get_all_conversations():
+            self._add_tab(conv)
+        self.tabs.blockSignals(False)
+        current = self.conversation_manager.current_conversation
+        if current:
+            self._select_tab(current.id)
+            self._ensure_loaded(current.id)
+
+    def _add_tab(self, conv, index=None):
+        view = ChatView(conv.id)
+        view.set_welcome(self._welcome_html())
+        view.run_code_requested.connect(self.run_code)
+        view.fix_requested.connect(self.request_fix)
+        self._views[conv.id] = view
+        if index is None:
+            self.tabs.addTab(view, conv.title)
+            index = self.tabs.count() - 1
+        else:
+            self.tabs.insertTab(index, view, conv.title)
+        self._update_tab_tooltip(conv)
+        return view
+
+    def _update_tab_tooltip(self, conv):
+        view = self._views.get(conv.id)
+        if view is None:
+            return
+        index = self.tabs.indexOf(view)
+        if index >= 0:
+            self.tabs.setTabText(index, conv.title)
+            self.tabs.setTabToolTip(index, self.tr("{}\nCréée le {}").format(
+                conv.title, conv.created_at.strftime('%d/%m/%Y %H:%M')))
+
+    def _select_tab(self, conv_id):
+        view = self._views.get(conv_id)
+        if view is not None:
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentWidget(view)
+            self.tabs.blockSignals(False)
+
+    def _ensure_loaded(self, conv_id):
+        view = self._views.get(conv_id)
+        conv = self.conversation_manager.get_conversation(conv_id)
+        if view is not None and conv is not None and not view.loaded:
+            view.load(conv, self.prefs.get_bool("enable_code_execution"))
+
+    def conv_id_at(self, index):
+        widget = self.tabs.widget(index)
+        return getattr(widget, "conv_id", None)
+
+    def current_conv_id(self):
+        return self.conv_id_at(self.tabs.currentIndex())
+
+    def current_view(self):
+        return self._views.get(self.current_conv_id())
+
+    def _on_tab_changed(self, index):
+        conv_id = self.conv_id_at(index)
+        if conv_id:
+            self._ensure_loaded(conv_id)
+            self.conversation_manager.switch_conversation(conv_id)
+
+    def _on_tab_close_requested(self, index):
+        conv_id = self.conv_id_at(index)
+        if not conv_id:
+            return
+        conv = self.conversation_manager.get_conversation(conv_id)
+        if conv and conv.messages:
+            reply = QMessageBox.question(
+                self, self.tr("Supprimer la conversation"),
+                self.tr("Voulez-vous vraiment supprimer la conversation « {} » ?").format(
+                    conv.title),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        if self._active_request and self._active_request[1] == conv_id:
+            self.stop_generation()
+        self.conversation_manager.delete_conversation(conv_id)
+
+    def _on_conversation_created(self, conv):
+        if conv.id not in self._views:
+            self.tabs.blockSignals(True)
+            self._add_tab(conv, 0)
+            self.tabs.blockSignals(False)
+
+    def _on_conversation_switched(self, conv):
+        self._select_tab(conv.id)
+        self._ensure_loaded(conv.id)
+
+    def _on_conversation_deleted(self, conv_id):
+        view = self._views.pop(conv_id, None)
+        if view is not None:
+            self.tabs.blockSignals(True)
+            self.tabs.removeTab(self.tabs.indexOf(view))
+            self.tabs.blockSignals(False)
+            view.deleteLater()
+
+    def _on_conversation_updated(self, conv):
+        self._update_tab_tooltip(conv)
+        view = self._views.get(conv.id)
+        # Ne recharger que si la liste des messages a changé (effacement, suppression)
+        if view is not None and view.loaded and \
+                list(view.message_ids()) != [m["id"] for m in conv.messages]:
+            view.load(conv, self.prefs.get_bool("enable_code_execution"))
+
+    def _on_message_added(self, conv, message):
+        view = self._views.get(conv.id)
+        if view is not None and view.loaded:
+            view.add_message(message)
+
+    # -- Envoi des messages ----------------------------------------------------
+
+    def is_busy(self):
+        return self._active_request is not None
+
+    def _on_send_clicked(self):
+        if self.is_busy():
+            self.stop_generation()
+            return
+        text = self.input_field.toPlainText().strip()
         if not text:
             return
-        
-        # Clear input
         self.input_field.clear()
-        
-        # Add user message to current conversation
-        self.conversation_manager.add_message_to_current(text, is_user=True)
-        
-        # Update chat area
-        
-        # Disable input while processing
-        self._set_processing_state(True)
-        
-        # Create worker thread
-        self._create_worker_thread(text)
-    
-    def _create_worker_thread(self, prompt):
-        """Créer un thread worker pour la réponse IA."""
-        # Clean up existing thread if any
-        if self.worker_thread:
-            self.worker_thread.quit()
-            self.worker_thread.wait()
-        
-        # Create new worker
-        self.worker = AIResponseWorker(prompt, self.settings)
-        self.worker_thread = QThread()
-        self.worker.moveToThread(self.worker_thread)
-        
-        # Connect signals
-        self.worker.finished.connect(self._on_response_received)
-        self.worker.error.connect(self._on_response_error)
-        self.worker_thread.started.connect(self.worker.run)
-        self.worker_thread.finished.connect(self._cleanup_worker)
-        
-        # Start thread
-        self.worker_thread.start()
-    
-    def _on_response_received(self, response):
-        """Gérer la réponse IA reçue."""
-        # Add AI response to current conversation
-        self.conversation_manager.add_message_to_current(response, is_user=False)
-        
-        # Update chat area
-        
-        # Enable input
-        self._set_processing_state(False)
-    
-    def _on_response_error(self, error):
-        """Gérer l'erreur de réponse IA."""
-        error_msg = self.tr("Erreur : {}").format(error)
-        self.conversation_manager.add_message_to_current(error_msg, is_user=False)
-        
-        # Update chat area
-        
-        # Enable input
-        self._set_processing_state(False)
-        
-        # Show error message
-        QMessageBox.critical(
-            self,
-            self.tr("Erreur de réponse IA"),
-            self.tr("Une erreur est survenue lors de la réception de la réponse IA : {}").format(error)
-        )
-    
-    def _cleanup_worker(self):
-        """Nettoyer le thread worker."""
-        if self.worker:
-            self.worker.deleteLater()
-            self.worker = None
-        
-        if self.worker_thread:
-            self.worker_thread.deleteLater()
-            self.worker_thread = None
-    
-    def _set_processing_state(self, processing):
-        """Définir l'état de traitement de l'UI."""
-        self.input_field.setEnabled(not processing)
-        self.send_button.setEnabled(not processing)
-        self.analyze_button.setEnabled(not processing)
-        self.tools_button.setEnabled(not processing)
-        self.clear_button.setEnabled(not processing)
-        
-        if processing:
-            self.send_button.setText(self.tr("Traitement..."))
+        self.send_text(text)
+
+    def send_text(self, text):
+        """Envoyer un message de l'utilisateur dans la conversation courante."""
+        if self.is_busy() or not text.strip():
+            return
+        conv = self.conversation_manager.current_conversation
+        if conv is None:
+            conv = self.conversation_manager.create_conversation()
+        self._sent_history.append(text)
+        self.conversation_manager.add_message(conv.id, text, is_user=True, fmt="plain")
+        self._request_response(conv.id)
+
+    def _recall_last_message(self):
+        if self._sent_history:
+            self.input_field.setPlainText(self._sent_history[-1])
+            cursor = self.input_field.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.input_field.setTextCursor(cursor)
+
+    def _use_quick_prompt(self, prompt, send_now):
+        if send_now and not self.is_busy():
+            self.send_text(self.tr(prompt))
         else:
-            self.send_button.setText(self.tr("Envoyer"))
-    
-    def _analyze_project(self):
-        """Analyser le projet QGIS actuel."""
-        # Disable buttons while analyzing
+            self.input_field.setPlainText(self.tr(prompt))
+            self.input_field.setFocus()
+            cursor = self.input_field.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.input_field.setTextCursor(cursor)
+
+    def _build_system_prompt(self):
+        context = ""
+        if self.context_checkbox.isChecked():
+            try:
+                context = self.project_analyzer.build_llm_context(
+                    include_fields=self.prefs.get_bool("context_include_fields"),
+                    sample_rows=self.prefs.get_int("context_sample_rows", 0, 50),
+                    max_layers=self.prefs.get_int("context_max_layers", 1, 500),
+                )
+            except Exception as exc:  # noqa: BLE001
+                log(f"Impossible de construire le contexte du projet : {exc}", "Warning")
+        return build_system_prompt(
+            custom_instructions=self.prefs.get_str("system_prompt"),
+            project_context=context,
+            allow_code=self.prefs.get_bool("enable_code_execution"),
+        )
+
+    def _request_response(self, conv_id):
+        """Demander une réponse au modèle pour la conversation donnée."""
+        conv = self.conversation_manager.get_conversation(conv_id)
+        if conv is None:
+            return
+        history = conv.llm_history(self.prefs.get_int("history_messages", 0, 500))
+        if not history or history[-1]["role"] != "user":
+            return
+
+        config = self.prefs.llm_config(self._build_system_prompt())
+        try:
+            LLMClient(config).check_config()
+        except LLMError as exc:
+            self._add_error(conv_id, str(exc), offer_settings=True)
+            return
+
+        self._request_counter += 1
+        request_id = self._request_counter
+        self._active_request = (request_id, conv_id)
+        self._live_text = ""
+        view = self._views.get(conv_id)
+        self._live_bubble = view.add_streaming_bubble() if view else None
+
+        stream = self.prefs.get_bool("streaming")
+        worker = ChatWorker(request_id, config, history, stream)
+        worker.delta.connect(self._on_delta)
+        worker.finished.connect(self._on_response_received)
+        worker.failed.connect(self._on_response_error)
+        worker.cancelled.connect(self._on_response_cancelled)
+        self._active_worker = worker
+        start_worker(worker)
+
         self._set_processing_state(True)
-        self.analyze_button.setText(self.tr("Analyse en cours..."))
-        
+        self.status_label.setText(self.tr("Réponse en cours ({})…").format(config.model))
+
+    def _is_current_request(self, request_id):
+        return self._active_request is not None and self._active_request[0] == request_id
+
+    def _on_delta(self, request_id, piece):
+        if not self._is_current_request(request_id) or self._live_bubble is None:
+            return
+        self._live_text += piece
+        view = self._views.get(self._active_request[1])
+        follow = view.is_near_bottom() if view else False
+        self._live_bubble.set_streaming_text(self._live_text)
+        if follow:
+            view.scroll_to_bottom()
+
+    def _finish_request(self):
+        conv_id = self._active_request[1] if self._active_request else None
+        view = self._views.get(conv_id)
+        if view is not None and self._live_bubble is not None:
+            view.remove_bubble(self._live_bubble)
+        self._live_bubble = None
+        self._active_request = None
+        self._active_worker = None
+        self._set_processing_state(False)
+        self.status_label.setText("")
+        return conv_id
+
+    def _on_response_received(self, request_id, text):
+        if not self._is_current_request(request_id):
+            return
+        conv_id = self._finish_request()
+        self.conversation_manager.add_message(conv_id, text, is_user=False, fmt="markdown")
+
+    def _on_response_error(self, request_id, error):
+        if not self._is_current_request(request_id):
+            return
+        partial = self._live_text.strip()
+        conv_id = self._finish_request()
+        if partial:
+            self.conversation_manager.add_message(
+                conv_id, partial + "\n\n_[Réponse incomplète]_", is_user=False, fmt="markdown")
+        self._add_error(conv_id, error, offer_settings=_is_config_error(error))
+        log(f"Erreur de réponse IA : {error}", "Warning")
+
+    def _on_response_cancelled(self, request_id):
+        if self._is_current_request(request_id):
+            self._save_partial_and_finish()
+
+    def stop_generation(self):
+        """Interrompre la réponse en cours."""
+        if not self.is_busy():
+            return
+        if self._active_worker is not None:
+            self._active_worker.cancel()
+        self._save_partial_and_finish()
+
+    def _save_partial_and_finish(self):
+        partial = self._live_text.strip()
+        conv_id = self._finish_request()
+        if partial and conv_id:
+            self.conversation_manager.add_message(
+                conv_id, partial + "\n\n_[Réponse interrompue]_", is_user=False, fmt="markdown")
+        self.status_label.setText(self.tr("Réponse interrompue."))
+
+    def _add_error(self, conv_id, error, offer_settings=False):
+        text = f"⚠️ {error}"
+        if offer_settings:
+            text += "\n\n" + self.tr("Ouvrez les **paramètres** (icône ⚙) pour corriger "
+                                     "la configuration.")
+        self.conversation_manager.add_message(conv_id, text, is_user=False, kind="error",
+                                              fmt="markdown")
+
+    def _set_processing_state(self, processing):
+        self.send_button.setText(self.tr("Arrêter") if processing else self.tr("Envoyer"))
+        self.send_button.setToolTip(self.tr("Interrompre la réponse en cours") if processing
+                                    else self.tr("Envoyer le message (Entrée)"))
+        for widget in (self.regenerate_button, self.suggestions_button):
+            widget.setEnabled(not processing)
+
+    def regenerate_last_response(self):
+        """Supprimer la dernière réponse de l'IA et en demander une nouvelle."""
+        if self.is_busy():
+            return
+        conv = self.conversation_manager.current_conversation
+        if conv is None:
+            return
+        last = conv.last_message(kinds=("chat", "execution"))
+        if last is None:
+            return
+        if last["role"] == "assistant":
+            self.conversation_manager.remove_message(conv.id, last["id"])
+        # Supprimer aussi un éventuel message d'erreur final
+        trailing = conv.messages[-1] if conv.messages else None
+        if trailing is not None and trailing.get("kind") == "error":
+            self.conversation_manager.remove_message(conv.id, trailing["id"])
+        self._request_response(conv.id)
+
+    def request_fix(self):
+        """Demander à l'IA de corriger le code qui vient d'échouer."""
+        if not self.is_busy():
+            self.send_text(self.tr(fix_request_prompt()))
+
+    # -- Exécution de code ---------------------------------------------------------
+
+    def run_code(self, code):
+        """Exécuter un code Python proposé par l'IA (après confirmation)."""
+        if not self.prefs.get_bool("enable_code_execution"):
+            QMessageBox.information(self, self.tr("Exécution désactivée"),
+                                    self.tr("L'exécution de code est désactivée dans les "
+                                            "paramètres."))
+            return
+        conv = self.conversation_manager.current_conversation
+        if conv is None:
+            return
+
+        if self.prefs.get_bool("confirm_code_execution"):
+            dialog = CodeConfirmDialog(code, find_risky_operations(code), self)
+            if not dialog.exec():
+                return
+            code = dialog.code()
+
+        syntax_error = check_syntax(code)
+        if syntax_error:
+            QMessageBox.warning(self, self.tr("Code invalide"), syntax_error)
+            return
+
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            # Get project analysis
-            analysis = self.project_analyzer.analyze_project()
-            
-            # Format the analysis as a message
-            analysis_msg = self._format_project_analysis(analysis)
-            self.conversation_manager.add_message_to_current(analysis_msg, is_user=False)
-            
-            # Update chat area
-            
-        except Exception as e:
-            error_msg = self.tr("Erreur lors de l'analyse du projet : {}").format(str(e))
-            self.conversation_manager.add_message_to_current(error_msg, is_user=False)
+            result = execute_code(code, self._execution_namespace())
         finally:
-            self._set_processing_state(False)
-            self.analyze_button.setText(self.tr("Analyser le projet"))
-    
-    def _show_available_tools(self):
-        """Afficher les outils QGIS disponibles."""
+            QGuiApplication.restoreOverrideCursor()
         try:
-            tools = self.tools_executor.get_available_tools()
-            
-            tools_msg = self.tr("<h3>Outils QGIS disponibles :</h3>")
-            tools_msg += self.tr("<p>Les outils et algorithmes suivants sont disponibles :</p>")
-            tools_msg += self.tr("<ul>")
-            
-            for category, category_tools in tools.items():
-                tools_msg += self.tr(f"<li><strong>{category} :</strong>")
-                tools_msg += self.tr("<ul>")
-                
-                for tool in category_tools[:5]:  # Show first 5 tools per category
-                    tools_msg += self.tr(f"<li>{tool}</li>")
-                
-                if len(category_tools) > 5:
-                    tools_msg += self.tr(f"<li><em>... et {len(category_tools) - 5} autres</em></li>")
-                
-                tools_msg += self.tr("</ul>")
-                tools_msg += self.tr("</li>")
-            
-            tools_msg += self.tr("</ul>")
-            tools_msg += self.tr("<p><em>Vous pouvez me demander d'exécuter des outils spécifiques par leur nom.</em></p>")
-            
-            self.conversation_manager.add_message_to_current(tools_msg, is_user=False)
-            
-        except Exception as e:
-            error_msg = self.tr("Erreur lors de la récupération des outils disponibles : {}").format(str(e))
-            self.conversation_manager.add_message_to_current(error_msg, is_user=False)
-    
-    def _clear_current_conversation(self):
-        """Effacer la conversation actuelle."""
-        confirm = QMessageBox.question(
-            self,
-            self.tr("Effacer la conversation"),
-            self.tr("Êtes-vous sûr de vouloir effacer l'historique de cette conversation ?"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        
-        if confirm == QMessageBox.StandardButton.Yes:
-            current_conv = self.conversation_manager.current_conversation
-            if current_conv:
-                current_conv.messages = []
-                current_conv.updated_at = datetime.now()
-                self.conversation_manager.conversation_updated.emit(current_conv)
-                
-                # Add welcome message again
-                self._add_welcome_message()
-    
-    def _create_new_conversation(self):
-        """Créer une nouvelle conversation."""
-        title, ok = QInputDialog.getText(
-            self,
-            self.tr("Nouvelle conversation"),
-            self.tr("Titre de la nouvelle conversation :")
-        )
-        
-        if ok and title:
-            self.conversation_manager.create_conversation(title)
-        elif ok:  # User pressed OK but didn't enter title
-            self.conversation_manager.create_conversation()
-    
-    def _on_conversation_switched(self, conv):
-        """Gérer le changement de conversation."""
-        self._update_current_chat_area()
-    
-    def _update_current_chat_area(self):
-        """Mettre à jour la zone de chat actuelle."""
-        # Get current chat area
-        chat_area = self.conversation_tabs.get_current_chat_area()
-        if chat_area:
-            # Clear and reload current conversation
-            chat_area.clear_messages()
-            current_conv = self.conversation_manager.current_conversation
-            if current_conv:
-                chat_area.load_conversation(current_conv)
-    
+            self.iface.mapCanvas().refresh()
+        except Exception:
+            pass
+
+        log(f"Code exécuté ({'succès' if result.success else 'échec'})",
+            "Info" if result.success else "Warning")
+        self.conversation_manager.add_message(
+            conv.id, result.to_markdown(), is_user=False, kind="execution", fmt="markdown",
+            meta={"code": code, "success": result.success})
+
+    def _execution_namespace(self):
+        """Variables mises à disposition du code exécuté."""
+        import qgis.core as qgis_core
+        namespace = {name: getattr(qgis_core, name) for name in dir(qgis_core)
+                     if name.startswith(("Qgs", "Qgis"))}
+        namespace.update({
+            "iface": self.iface,
+            "project": QgsProject.instance(),
+            "QgsProject": QgsProject,
+        })
+        try:
+            namespace["canvas"] = self.iface.mapCanvas()
+        except Exception:
+            pass
+        try:
+            from qgis import processing
+            namespace["processing"] = processing
+        except ImportError:
+            try:
+                import processing  # noqa: F401
+                namespace["processing"] = processing
+            except ImportError:
+                pass
+        return namespace
+
+    # -- Actions rapides ---------------------------------------------------------
+
+    def _analyze_project(self):
+        """Afficher un résumé local du projet (sans appel à l'IA)."""
+        try:
+            analysis = self.project_analyzer.analyze_project()
+            message = self._format_project_analysis(analysis)
+            self.conversation_manager.add_message_to_current(
+                message, is_user=False, kind="info", fmt="markdown")
+        except Exception as exc:  # noqa: BLE001
+            self.conversation_manager.add_message_to_current(
+                self.tr("Erreur lors de l'analyse du projet : {}").format(exc),
+                is_user=False, kind="error", fmt="plain")
+
     def _format_project_analysis(self, analysis):
-        """Formater l'analyse du projet pour l'affichage."""
-        html = self.tr("<h3>Analyse du projet</h3>")
-        
-        html += self.tr("<h4>Informations sur le projet :</h4>")
-        html += self.tr(f"<p><strong>Nom du projet :</strong> {analysis.get('project_name', 'Inconnu')}</p>")
-        html += self.tr(f"<p><strong>Chemin du projet :</strong> {analysis.get('project_path', 'Non enregistré')}</p>")
-        html += self.tr(f"<p><strong>SCR :</strong> {analysis.get('crs', 'Inconnu')}</p>")
-        
-        html += self.tr("<h4>Couches :</h4>")
-        layers = analysis.get('layers', [])
-        html += self.tr(f"<p><strong>Nombre total de couches :</strong> {len(layers)}</p>")
-        
+        """Formater l'analyse du projet en Markdown."""
+        def cell(value):
+            return str(value).replace("|", "/").replace("\n", " ")
+
+        lines = [
+            "### " + self.tr("Analyse du projet"),
+            "",
+            f"- **{self.tr('Nom')} :** {cell(analysis.get('project_name', ''))}",
+            f"- **{self.tr('Fichier')} :** {cell(analysis.get('project_path', ''))}",
+            f"- **{self.tr('SCR')} :** {cell(analysis.get('crs', ''))}",
+            f"- **{self.tr('Couches')} :** {analysis.get('layer_count', 0)} "
+            f"({analysis.get('vector_layer_count', 0)} {self.tr('vecteur(s)')}, "
+            f"{analysis.get('raster_layer_count', 0)} {self.tr('raster(s)')})",
+            "",
+        ]
+        layers = analysis.get("layers", [])
         if layers:
-            html += self.tr("<table border='1' cellpadding='5' style='border-collapse: collapse;'>")
-            html += self.tr("<tr><th>Nom de la couche</th><th>Type</th><th>SCR</th><th>Fonctionnalités/Géométrie</th></tr>")
-            
+            lines.append(f"| {self.tr('Couche')} | {self.tr('Type')} | SCR | "
+                         f"{self.tr('Détails')} |")
+            lines.append("|---|---|---|---|")
             for layer in layers:
-                layer_name = layer.get('name', 'Inconnu')
-                layer_type = layer.get('type', 'Inconnu')
-                layer_crs = layer.get('crs', 'Inconnu')
-                layer_info = layer.get('info', '')
-                
-                html += self.tr(f"<tr><td>{layer_name}</td><td>{layer_type}</td><td>{layer_crs}</td><td>{layer_info}</td></tr>")
-            
-            html += self.tr("</table>")
-        
-        html += self.tr("<h4>Étendue du projet :</h4>")
-        extent = analysis.get('extent', {})
+                lines.append(f"| {cell(layer.get('name'))} | {cell(layer.get('type'))} | "
+                             f"{cell(layer.get('crs'))} | {cell(layer.get('info', ''))} |")
+        extent = analysis.get("extent") or {}
         if extent:
-            html += self.tr("<p>")
-            html += self.tr(f"X Min : {extent.get('x_min', 'N/D')}, ")
-            html += self.tr(f"Y Min : {extent.get('y_min', 'N/D')}<br/>")
-            html += self.tr(f"X Max : {extent.get('x_max', 'N/D')}, ")
-            html += self.tr(f"Y Max : {extent.get('y_max', 'N/D')}")
-            html += self.tr("</p>")
-        
-        return html
-    
-    def _load_window_state(self):
-        """Charger l'état de la fenêtre depuis les paramètres."""
-        geometry = self.settings.value("assistant_dialog_geometry", None)
-        if geometry and isinstance(geometry, (bytes, bytearray, memoryview)):
-            self.restoreGeometry(geometry)
-    
-    def _save_window_state(self):
-        """Sauvegarder l'état de la fenêtre dans les paramètres."""
-        self.settings.setValue(
-            "assistant_dialog_geometry",
-            self.saveGeometry()
-        )
-    
-    def closeEvent(self, event):
-        """Gérer l'événement de fermeture."""
-        self._save_window_state()
-        
-        # Clean up worker thread
-        if self.worker_thread:
-            self.worker_thread.quit()
-            self.worker_thread.wait()
-        
-        # Save conversations
-        self.conversation_manager._save_conversations()
-        
-        super().closeEvent(event)
-    
+            lines.append("")
+            lines.append(f"**{self.tr('Étendue')} :** X {extent['x_min']:.2f} → "
+                         f"{extent['x_max']:.2f}, Y {extent['y_min']:.2f} → "
+                         f"{extent['y_max']:.2f}")
+        lines.append("")
+        lines.append("_" + self.tr("Astuce : demandez « Résume mon projet » pour obtenir "
+                                   "l'avis de l'IA.") + "_")
+        return "\n".join(lines)
+
+    def _show_available_tools(self):
+        """Rechercher et afficher des algorithmes de traitement."""
+        query, ok = QInputDialog.getText(
+            self, self.tr("Outils disponibles"),
+            self.tr("Rechercher un algorithme (laisser vide pour un résumé par fournisseur) :"))
+        if not ok:
+            return
+        try:
+            catalog = self.tools_executor.get_algorithm_catalog()
+        except Exception as exc:  # noqa: BLE001
+            self.conversation_manager.add_message_to_current(
+                self.tr("Erreur lors de la récupération des outils : {}").format(exc),
+                is_user=False, kind="error", fmt="plain")
+            return
+
+        query = query.strip().lower()
+        if query:
+            matches = [a for a in catalog
+                       if query in a["id"].lower() or query in a["name"].lower()]
+            lines = ["### " + self.tr("Algorithmes correspondant à « {} » ({})").format(
+                query, len(matches)), ""]
+            for alg in matches[:60]:
+                lines.append(f"- **{alg['name']}** — `{alg['id']}` ({alg['provider']})")
+            if len(matches) > 60:
+                lines.append(self.tr("- … et {} autres").format(len(matches) - 60))
+            if not matches:
+                lines.append(self.tr("Aucun algorithme trouvé."))
+        else:
+            providers = {}
+            for alg in catalog:
+                providers.setdefault(alg["provider"], []).append(alg)
+            lines = ["### " + self.tr("Outils de traitement disponibles ({})").format(
+                len(catalog)), ""]
+            for provider in sorted(providers):
+                algs = sorted(providers[provider], key=lambda a: a["name"].lower())
+                examples = ", ".join(f"`{a['id']}`" for a in algs[:5])
+                more = self.tr(", …") if len(algs) > 5 else ""
+                lines.append(f"- **{provider}** ({len(algs)}) : {examples}{more}")
+        lines.append("")
+        lines.append("_" + self.tr("Demandez par exemple : « Crée un tampon de 100 m autour "
+                                   "de la couche active ».") + "_")
+        self.conversation_manager.add_message_to_current(
+            "\n".join(lines), is_user=False, kind="info", fmt="markdown")
+
+    # -- Gestion des conversations ---------------------------------------------
+
+    def _create_new_conversation(self):
+        self.conversation_manager.create_conversation()
+        self.input_field.setFocus()
+
+    def rename_conversation(self, conv_id):
+        conv = self.conversation_manager.get_conversation(conv_id)
+        if conv is None:
+            return
+        title, ok = QInputDialog.getText(self, self.tr("Renommer la conversation"),
+                                         self.tr("Nouveau titre :"), text=conv.title)
+        if ok and title.strip():
+            self.conversation_manager.rename_conversation(conv_id, title.strip())
+
+    def _clear_current_conversation(self):
+        conv_id = self.current_conv_id()
+        if not conv_id:
+            return
+        reply = QMessageBox.question(
+            self, self.tr("Effacer la conversation"),
+            self.tr("Êtes-vous sûr de vouloir effacer l'historique de cette conversation ?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            if self._active_request and self._active_request[1] == conv_id:
+                self.stop_generation()
+            self.conversation_manager.clear_conversation(conv_id)
+
+    def _delete_all_conversations(self):
+        reply = QMessageBox.question(
+            self, self.tr("Supprimer toutes les conversations"),
+            self.tr("Toutes les conversations seront définitivement supprimées. Continuer ?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            self.stop_generation()
+            self.conversation_manager.clear_all_conversations()
+
+    def export_current(self, fmt="md", conv_id=None):
+        conv_id = conv_id or self.current_conv_id()
+        conv = self.conversation_manager.get_conversation(conv_id)
+        if conv is None:
+            return
+        safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in conv.title).strip()
+        if fmt == "md":
+            file_filter = self.tr("Fichiers Markdown (*.md)")
+            default = f"{safe or 'conversation'}.md"
+        else:
+            file_filter = self.tr("Fichiers JSON (*.json)")
+            default = f"{safe or 'conversation'}.json"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, self.tr("Exporter la conversation"), default, file_filter)
+        if not filepath:
+            return
+        extension = ".md" if fmt == "md" else ".json"
+        if not filepath.lower().endswith(extension):
+            filepath += extension
+        if self.conversation_manager.export_conversation(conv_id, filepath):
+            self.status_label.setText(self.tr("Conversation exportée : {}").format(filepath))
+        else:
+            QMessageBox.warning(self, self.tr("Export impossible"),
+                                self.tr("La conversation n'a pas pu être exportée."))
+
+    def import_conversation(self):
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, self.tr("Importer une conversation"), "",
+            self.tr("Fichiers JSON (*.json)"))
+        if filepath and not self.conversation_manager.import_conversation(filepath):
+            QMessageBox.warning(self, self.tr("Import impossible"),
+                                self.tr("Le fichier n'est pas une conversation valide."))
+
+    # -- Cycle de vie ----------------------------------------------------------------
+
+    def shutdown(self):
+        """Arrêter les traitements en cours et sauvegarder (fermeture / déchargement)."""
+        if self._active_worker is not None:
+            self._active_worker.cancel()
+        self._active_request = None
+        self._active_worker = None
+        thread_registry().cancel_all()
+        self.conversation_manager.save()
+
     def tr(self, message):
         """Traduction d'un message."""
         return QCoreApplication.translate('AIAssistantDialog', message)
+
+
+def _is_config_error(error):
+    text = str(error)
+    return any(marker in text for marker in (
+        "HTTP 401", "HTTP 403", "HTTP 404", "n'est pas configurée", "Aucun modèle",
+        "Impossible de joindre"))
+
+
+class ConversationTabBar(QTabBar):
+    """Barre d'onglets avec menu contextuel (renommer, exporter, fermer)."""
+
+    def __init__(self, assistant_widget):
+        super().__init__()
+        self.assistant = assistant_widget
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
+        self.tabBarDoubleClicked.connect(
+            lambda index: self.assistant.rename_conversation(self.assistant.conv_id_at(index)))
+
+    def _show_context_menu(self, pos):
+        index = self.tabAt(pos)
+        if index < 0:
+            return
+        conv_id = self.assistant.conv_id_at(index)
+        menu = QMenu(self)
+        menu.addAction(self.tr("Renommer la conversation"),
+                       lambda: self.assistant.rename_conversation(conv_id))
+        menu.addAction(self.tr("Exporter en Markdown"),
+                       lambda: self.assistant.export_current("md", conv_id))
+        menu.addAction(self.tr("Exporter en JSON"),
+                       lambda: self.assistant.export_current("json", conv_id))
+        menu.addSeparator()
+        menu.addAction(self.tr("Fermer la conversation"),
+                       lambda: self.assistant._on_tab_close_requested(index))
+        menu.exec(self.mapToGlobal(pos))
+
+    def tr(self, message):
+        return QCoreApplication.translate('ConversationTabBar', message)
+
+
+# ---------------------------------------------------------------------------
+# Conteneurs : fenêtre et panneau ancrable
+# ---------------------------------------------------------------------------
+
+class AIAssistantDialog(QDialog):
+    """Fenêtre flottante contenant l'Assistant IA."""
+
+    def __init__(self, iface, settings, parent=None, assistant_widget=None):
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle(self.tr("Assistant IA QGIS"))
+        self.setWindowIcon(plugin_icon("icon.svg"))
+        self.setMinimumSize(520, 480)
+        self.resize(900, 700)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.assistant = assistant_widget or AIAssistantWidget(iface, settings, self)
+        layout.addWidget(self.assistant)
+
+        geometry = settings.value("assistant_dialog_geometry", None)
+        if geometry is not None:
+            try:
+                self.restoreGeometry(geometry)
+            except TypeError:
+                pass
+
+    def closeEvent(self, event):
+        self.settings.setValue("assistant_dialog_geometry", self.saveGeometry())
+        self.assistant.conversation_manager.save()
+        super().closeEvent(event)
+
+    def tr(self, message):
+        return QCoreApplication.translate('AIAssistantDialog', message)
+
+
+class AIAssistantDockWidget(QDockWidget):
+    """Panneau ancrable contenant l'Assistant IA."""
+
+    def __init__(self, iface, settings, parent=None, assistant_widget=None):
+        super().__init__(QCoreApplication.translate('AIAssistantDialog', "Assistant IA"), parent)
+        self.setObjectName("QGISAIAssistantDock")
+        self.assistant = assistant_widget or AIAssistantWidget(iface, settings, self)
+        self.setWidget(self.assistant)
+        self.setMinimumWidth(320)

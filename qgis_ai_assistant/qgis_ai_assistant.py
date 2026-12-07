@@ -1,280 +1,268 @@
 """
 Classe principale du plugin Assistant IA QGIS.
 
-Cette classe gère le cycle de vie du plugin, l'intégration des menus et les fonctionnalités principales.
+Cette classe gère le cycle de vie du plugin, l'intégration des menus et
+l'ouverture de l'assistant (panneau ancré ou fenêtre séparée).
 """
 
 import os
+
 from qgis.PyQt.QtCore import QCoreApplication, Qt, QTranslator, QSettings
-from qgis.PyQt.QtWidgets import (
-    QAction, QMenu, QMessageBox, QToolBar, QDockWidget
-)
-from qgis.PyQt.QtGui import QIcon
-from qgis.core import QgsProject, QgsApplication, Qgis
-from .main_dialog import AIAssistantDialog
-from .settings_dialog import AISettingsDialog
+from qgis.PyQt.QtWidgets import QMenu
+from qgis.core import Qgis
+
+try:  # Qt6 : QAction est dans QtGui
+    from qgis.PyQt.QtGui import QAction
+except ImportError:  # Qt5
+    from qgis.PyQt.QtWidgets import QAction
+
+from .config import PluginSettings, create_settings
+from .utils import log, plugin_icon
+
+SHORTCUT = "Ctrl+Alt+A"
 
 
 class QGISAIAssistant:
     """
     Plugin principal Assistant IA QGIS.
-    
+
     Ce plugin fournit un assistant IA qui peut :
     - Analyser le projet QGIS actuel
-    - Exécuter des outils et algorithmes de traitement QGIS
+    - Exécuter des outils et du code PyQGIS proposés par l'IA
     - Répondre aux questions des utilisateurs sur les SIG et QGIS
-    - Être configuré avec des paramètres d'API personnalisés
+    - Être configuré avec différents fournisseurs d'IA
     """
-    
+
     def __init__(self, iface):
         """
         Initialiser le plugin.
-        
+
         Args:
             iface: L'instance de l'interface QGIS.
         """
         self.iface = iface
         self.plugin_dir = os.path.dirname(__file__)
-        
-        # Vérifier la version de QGIS pour la compatibilité
-        qgis_version = Qgis.QGIS_VERSION.split('.')
-        major_version = int(qgis_version[0]) if qgis_version else 0
-        minor_version = int(qgis_version[1]) if len(qgis_version) > 1 else 0
-        
-        # Exiger QGIS 4.2 ou version supérieure
-        if major_version < 4 or (major_version == 4 and minor_version < 2):
-            QMessageBox.warning(
-                self.iface.mainWindow(),
-                self.tr("Assistant IA QGIS"),
-                self.tr("Ce plugin nécessite QGIS 4.2 ou une version supérieure. Version actuelle : {}").format(
-                    Qgis.QGIS_VERSION
-                )
-            )
-            # Toujours initialiser pour éviter les erreurs, mais avertir l'utilisateur
-        
-        # Initialiser les paramètres
-        self.settings = QSettings("QGIS_AI_Assistant", "Settings")
-        
-        # État du plugin
-        self.dialog = None
+        self.settings = create_settings()
+        self.prefs = PluginSettings(self.settings)
+
+        self.assistant = None        # AIAssistantWidget partagé
+        self.dialog = None           # Fenêtre séparée
+        self.dock_widget = None      # Panneau ancré
         self.settings_dialog = None
-        self.dock_widget = None
-        
-        # Traducteur pour l'internationalisation
+        self.toolbar = None
+        self.menu = None
+        self.actions = []
         self.translator = None
-        
-        # Initialiser les ressources
-        self._init_resources()
-        
-    def _init_resources(self):
-        """Initialiser les ressources et traductions du plugin."""
-        # Charger les traductions si disponibles
+
+        self._check_qgis_version()
+        self._init_translation()
+
+    def _check_qgis_version(self):
+        """Avertir (dans le journal) si la version de QGIS est trop ancienne."""
         try:
-            # Essayer d'obtenir la locale depuis QCoreApplication
-            qapp = QCoreApplication.instance()
-            if hasattr(qapp, 'locale') and callable(qapp.locale):
-                locale_obj = qapp.locale()
-                # Gérer les deux cas : QLocale object ou string
-                if hasattr(locale_obj, 'name'):
-                    locale = locale_obj.name()
-                else:
-                    locale = str(locale_obj)
-            else:
-                # Solution de repli : utiliser QSettings ou une valeur par défaut
-                from qgis.core import QgsApplication
-                locale = QgsApplication.instance().locale()
+            version = Qgis.QGIS_VERSION_INT
+        except AttributeError:
+            return
+        if version < 40200:
+            log(f"Ce plugin est conçu pour QGIS 4.2 ou supérieur (version actuelle : "
+                f"{Qgis.QGIS_VERSION}). Certaines fonctions peuvent ne pas fonctionner.",
+                "Warning")
+
+    def _init_translation(self):
+        """Charger la traduction de l'interface si un fichier .qm est disponible."""
+        try:
+            locale = str(QSettings().value("locale/userLocale", "fr_FR") or "fr_FR")[:2]
         except Exception:
-            # Valeur par défaut
-            locale = "fr_FR"
-        
-        if locale:
-            locale_path = os.path.join(
-                self.plugin_dir, 
-                'i18n',
-                f'qgis_ai_assistant_{locale}.qm'
-            )
-            if os.path.exists(locale_path):
-                self.translator = QTranslator()
-                self.translator.load(locale_path)
+            locale = "fr"
+        locale_path = os.path.join(self.plugin_dir, 'i18n', f'qgis_ai_assistant_{locale}.qm')
+        if os.path.exists(locale_path):
+            self.translator = QTranslator()
+            if self.translator.load(locale_path):
                 QCoreApplication.installTranslator(self.translator)
-    
+
+    # -- Interface -----------------------------------------------------------------
+
     def initGui(self):
-        """
-        Initialiser l'interface graphique du plugin.
-        
-        Cette méthode est appelée lorsque le plugin est chargé.
-        """
-        # Créer le chemin de l'icône
-        icon_path = os.path.join(self.plugin_dir, 'icons', 'icon.svg')
-        
-        # Créer l'action principale pour ouvrir l'assistant IA
+        """Créer les actions, la barre d'outils et le menu du plugin."""
+        main_window = self.iface.mainWindow()
+
         self.open_assistant_action = QAction(
-            QIcon(icon_path),
-            self.tr("Ouvrir l'Assistant IA"),
-            self.iface.mainWindow()
-        )
+            plugin_icon('icon.svg'), self.tr("Ouvrir l'Assistant IA"), main_window)
         self.open_assistant_action.setObjectName("QGISAIAssistantOpenAction")
-        self.open_assistant_action.triggered.connect(self.open_assistant)
-        
-        # Créer l'action des paramètres
+        self.open_assistant_action.setToolTip(
+            self.tr("Ouvrir l'Assistant IA ({})").format(SHORTCUT))
+        self.open_assistant_action.triggered.connect(self.toggle_assistant)
+
         self.settings_action = QAction(
-            QIcon(icon_path),
-            self.tr("Paramètres de l'Assistant IA"),
-            self.iface.mainWindow()
-        )
+            plugin_icon('settings.svg'), self.tr("Paramètres de l'Assistant IA"), main_window)
         self.settings_action.setObjectName("QGISAIAssistantSettingsAction")
         self.settings_action.triggered.connect(self.open_settings)
-        
-        # Ajouter les actions à la barre d'outils et au menu
+
+        self.actions = [self.open_assistant_action, self.settings_action]
+
+        # Raccourci clavier personnalisable (Préférences > Raccourcis clavier)
+        try:
+            self.iface.registerMainWindowAction(self.open_assistant_action, SHORTCUT)
+        except Exception:
+            self.open_assistant_action.setShortcut(SHORTCUT)
+
         self.toolbar = self.iface.addToolBar(self.tr("Assistant IA"))
         self.toolbar.setObjectName("QGISAIAssistantToolBar")
         self.toolbar.addAction(self.open_assistant_action)
-        
-        # Créer le menu principal dans la barre de menus QGIS
-        # Pour QGIS 4.2, on crée le menu manuellement
-        self.menu = QMenu(self.tr("&Assistant IA"))
-        self.menu.setIcon(QIcon(icon_path))
+        self.toolbar.addAction(self.settings_action)
+
+        self.menu = QMenu(self.tr("&Assistant IA"), main_window)
         self.menu.setObjectName("QGISAIAssistantMenu")
-        
-        # Ajouter les actions au menu
+        self.menu.setIcon(plugin_icon('icon.svg'))
         self.menu.addAction(self.open_assistant_action)
         self.menu.addSeparator()
         self.menu.addAction(self.settings_action)
-        
-        # Ajouter le menu à la barre de menus principale
-        menu_bar = self.iface.mainWindow().menuBar()
-        menu_bar.addMenu(self.menu)
-        
-        # Note: Dans QGIS 4.2, addPluginTo*Menu() ne fonctionne plus avec un QMenu
-        # On laisse simplement le menu dans la barre principale pour l'instant
-        
-        # Stocker la référence au menu pour le déchargement
-        self.parent_menu = menu_bar
-        
+        main_window.menuBar().addMenu(self.menu)
+
     def unload(self):
-        """
-        Désinstaller le plugin.
-        
-        Cette méthode est appelée lorsque le plugin est déchargé.
-        """
-        # Supprimer la barre d'outils
-        if self.toolbar:
-            # QGIS 4.2: removeToolBar n'existe plus, utiliser deleteLater
-            self.toolbar.deleteLater()
-            self.toolbar = None
-        
-        # Supprimer le menu
-        if self.menu and self.parent_menu:
+        """Retirer le plugin de l'interface de QGIS."""
+        if self.assistant is not None:
             try:
-                self.parent_menu.removeAction(self.menu.menuAction())
-            except Exception:
-                pass
-            self.menu = None
-        
-        # Supprimer les actions
-        if self.open_assistant_action:
-            del self.open_assistant_action
-        if self.settings_action:
-            del self.settings_action
-        
-        # Supprimer le traducteur
-        if self.translator:
-            QCoreApplication.removeTranslator(self.translator)
-            self.translator = None
-        
-        # Fermer les dialogues
-        if self.dialog:
+                self.assistant.shutdown()
+            except Exception as exc:  # noqa: BLE001
+                log(f"Erreur à l'arrêt de l'assistant : {exc}", "Warning")
+
+        if self.dock_widget is not None:
+            self.iface.removeDockWidget(self.dock_widget)
+            self.dock_widget.deleteLater()
+            self.dock_widget = None
+
+        if self.dialog is not None:
             self.dialog.close()
+            self.dialog.deleteLater()
             self.dialog = None
-        
-        if self.settings_dialog:
+
+        if self.settings_dialog is not None:
             self.settings_dialog.close()
             self.settings_dialog = None
-        
-        # Supprimer le widget dock si il existe
-        if self.dock_widget:
-            self.dock_widget.close()
-            self.dock_widget = None
-    
+
+        self.assistant = None
+
+        try:
+            self.iface.unregisterMainWindowAction(self.open_assistant_action)
+        except Exception:
+            pass
+
+        if self.menu is not None:
+            menu_bar = self.iface.mainWindow().menuBar()
+            menu_bar.removeAction(self.menu.menuAction())
+            self.menu.deleteLater()
+            self.menu = None
+
+        if self.toolbar is not None:
+            self.toolbar.deleteLater()
+            self.toolbar = None
+
+        for action in self.actions:
+            action.deleteLater()
+        self.actions = []
+
+        if self.translator is not None:
+            QCoreApplication.removeTranslator(self.translator)
+            self.translator = None
+
+    # -- Ouverture de l'assistant ------------------------------------------------------
+
+    def _wanted_mode(self):
+        return "dialog" if self.prefs.get_str("display_mode") == "dialog" else "dock"
+
+    def _create_assistant(self):
+        from .main_dialog import AIAssistantWidget
+        if self.assistant is None:
+            self.assistant = AIAssistantWidget(self.iface, self.settings)
+            self.assistant.settings_requested.connect(self.open_settings)
+        return self.assistant
+
     def open_assistant(self):
-        """
-        Ouvrir le dialogue de l'assistant IA.
-        """
-        if not self.dialog:
-            self.dialog = AIAssistantDialog(
-                self.iface,
-                self.settings,
-                parent=self.iface.mainWindow()
-            )
-            self.dialog.setWindowTitle(self.tr("Assistant IA QGIS"))
-            
-            # Connecter l'événement de fermeture
-            self.dialog.destroyed.connect(self._on_dialog_destroyed)
-        
-        # Afficher le dialogue
-        self.dialog.show()
-        self.dialog.activateWindow()
-        self.dialog.raise_()
-    
+        """Afficher l'assistant selon le mode choisi dans les paramètres."""
+        from .main_dialog import AIAssistantDialog, AIAssistantDockWidget
+
+        assistant = self._create_assistant()
+        mode = self._wanted_mode()
+
+        if mode == "dock":
+            if self.dialog is not None:
+                self.dialog.close()
+                assistant.setParent(None)  # Détacher avant destruction de la fenêtre
+                self.dialog.deleteLater()
+                self.dialog = None
+            if self.dock_widget is None:
+                self.dock_widget = AIAssistantDockWidget(
+                    self.iface, self.settings, self.iface.mainWindow(),
+                    assistant_widget=assistant)
+                self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,
+                                         self.dock_widget)
+            self.dock_widget.show()
+            self.dock_widget.raise_()
+        else:
+            if self.dock_widget is not None:
+                assistant.setParent(None)  # Détacher avant destruction du panneau
+                self.iface.removeDockWidget(self.dock_widget)
+                self.dock_widget.deleteLater()
+                self.dock_widget = None
+            if self.dialog is None:
+                self.dialog = AIAssistantDialog(
+                    self.iface, self.settings, self.iface.mainWindow(),
+                    assistant_widget=assistant)
+            self.dialog.show()
+            self.dialog.raise_()
+            self.dialog.activateWindow()
+
+        assistant.input_field.setFocus()
+
+    def toggle_assistant(self):
+        """Ouvrir l'assistant, ou masquer le panneau ancré s'il est déjà visible."""
+        if (self.dock_widget is not None and self.dock_widget.isVisible()
+                and self._wanted_mode() == "dock"):
+            self.dock_widget.hide()
+        else:
+            self.open_assistant()
+
     def open_settings(self):
-        """
-        Ouvrir le dialogue des paramètres de l'assistant IA.
-        """
-        if not self.settings_dialog:
+        """Ouvrir le dialogue des paramètres de l'assistant IA."""
+        from .settings_dialog import AISettingsDialog
+
+        if self.settings_dialog is None:
             self.settings_dialog = AISettingsDialog(
-                self.iface,
-                self.settings,
-                parent=self.iface.mainWindow()
-            )
-            self.settings_dialog.setWindowTitle(self.tr("Paramètres de l'Assistant IA"))
-            
-            # Connecter l'événement de fermeture
-            self.settings_dialog.destroyed.connect(self._on_settings_dialog_destroyed)
-        
-        # Afficher le dialogue
+                self.iface, self.settings, parent=self.iface.mainWindow())
+            self.settings_dialog.settings_saved.connect(self._on_settings_saved)
+            self.settings_dialog.finished.connect(self._on_settings_dialog_finished)
         self.settings_dialog.show()
-        self.settings_dialog.activateWindow()
         self.settings_dialog.raise_()
-    
-    def _on_dialog_destroyed(self):
-        """Gérer la destruction du dialogue principal."""
-        self.dialog = None
-    
-    def _on_settings_dialog_destroyed(self):
-        """Gérer la destruction du dialogue des paramètres."""
-        self.settings_dialog = None
-    
+        self.settings_dialog.activateWindow()
+
+    def _on_settings_saved(self):
+        if self.assistant is not None:
+            self.assistant.reload_settings()
+            # « Ouvert » = non fermé par l'utilisateur (un panneau peut être masqué par
+            # un autre onglet de panneaux sans être fermé)
+            visible = ((self.dock_widget is not None and not self.dock_widget.isHidden())
+                       or (self.dialog is not None and not self.dialog.isHidden()))
+            current_mode = "dock" if self.dock_widget is not None else "dialog"
+            if visible and current_mode != self._wanted_mode():
+                self.open_assistant()
+        self.iface.messageBar().pushSuccess(
+            self.tr("Assistant IA"), self.tr("Paramètres enregistrés."))
+
+    def _on_settings_dialog_finished(self, _result):
+        if self.settings_dialog is not None:
+            self.settings_dialog.deleteLater()
+            self.settings_dialog = None
+
     def tr(self, message):
-        """
-        Obtenir la traduction pour un message.
-        
-        Args:
-            message: Le message à traduire.
-        
-        Returns:
-            Le message traduit.
-        """
+        """Obtenir la traduction pour un message."""
         return QCoreApplication.translate('QGISAIAssistant', message)
-    
+
     def run(self):
-        """
-        Méthode run qui effectue toute la configuration du plugin.
-        
-        Cela est appelé lorsque le plugin est chargé.
-        """
+        """Compatibilité : initialiser l'interface."""
         self.initGui()
 
 
 def classFactory(iface):
-    """
-    Fonction factory pour créer une instance du plugin.
-    
-    Cette fonction est requise par QGIS pour charger le plugin.
-    
-    Args:
-        iface: L'instance de l'interface QGIS.
-    
-    Returns:
-        Une instance du plugin QGISAIAssistant.
-    """
+    """Fonction factory requise par QGIS pour charger le plugin."""
     return QGISAIAssistant(iface)

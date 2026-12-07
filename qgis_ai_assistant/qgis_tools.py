@@ -6,16 +6,15 @@ de traitement basés sur les demandes de l'IA.
 """
 
 import os
+import re
 from qgis.core import (
-    QgsProject, QgsApplication, QgsProcessingAlgorithm, 
-    QgsVectorLayer, QgsRasterLayer, QgsMapLayer, 
-    QgsFeature, QgsGeometry, QgsWkbTypes, QgsField,
-    QgsVectorFileWriter, QgsCoordinateReferenceSystem,
-    QgsProcessingRegistry, QgsProcessingContext, 
-    QgsProcessingFeedback
+    QgsProject, QgsApplication, QgsVectorLayer, QgsMapLayer,
+    QgsProcessingContext, QgsProcessingFeedback
 )
 from qgis.PyQt.QtCore import QCoreApplication, QObject, pyqtSignal
-from qgis.PyQt.QtWidgets import QMessageBox
+
+from .project_analyzer import field_type_name, geometry_category
+from .utils import log
 
 
 class QGISToolsExecutor(QObject):
@@ -110,6 +109,28 @@ class QGISToolsExecutor(QObject):
             self._log_error(f"Erreur lors de l'obtention des outils disponibles : {str(e)}")
             return {}
     
+    def get_algorithm_catalog(self):
+        """
+        Lister tous les algorithmes de traitement disponibles.
+
+        Returns:
+            Liste de dictionnaires {"id", "name", "provider", "group"}.
+        """
+        catalog = []
+        for alg in self.registry.algorithms():
+            try:
+                provider = alg.provider()
+                catalog.append({
+                    'id': alg.id(),
+                    'name': alg.displayName(),
+                    'provider': provider.name() if provider else "",
+                    'group': alg.group() if hasattr(alg, 'group') else "",
+                })
+            except Exception:
+                continue
+        catalog.sort(key=lambda a: (a['provider'].lower(), a['name'].lower()))
+        return catalog
+
     def find_algorithm(self, algorithm_name):
         """
         Trouver un algorithme par son nom.
@@ -126,17 +147,16 @@ class QGISToolsExecutor(QObject):
             if algorithm:
                 return algorithm
             
-            # Essayer de trouver par nom d'affichage
-            providers = self.registry.providers()
-            for provider in providers:
-                if not provider.isActive():
-                    continue
-                
-                for alg in provider.algorithms():
-                    if algorithm_name.lower() in alg.displayName().lower():
-                        return alg
-            
-            return None
+            # Essayer de trouver par nom d'affichage (correspondance exacte d'abord)
+            wanted = algorithm_name.lower()
+            partial = None
+            for alg in self.registry.algorithms():
+                name = alg.displayName().lower()
+                if name == wanted:
+                    return alg
+                if partial is None and wanted in name:
+                    partial = alg
+            return partial
         
         except Exception as e:
             self._log_error(f"Erreur lors de la recherche de l'algorithme {algorithm_name}: {str(e)}")
@@ -172,12 +192,15 @@ class QGISToolsExecutor(QObject):
             # Exécuter l'algorithme
             self._log_message(f"Exécution de l'algorithme : {algorithm_name}")
             
-            results = algorithm.run(
-                parameters,
-                self.context,
-                feedback
-            )
-            
+            # En PyQGIS, run() retourne le tuple (résultats, succès)
+            outcome = algorithm.run(parameters, self.context, feedback)
+            if isinstance(outcome, tuple):
+                results, ok = outcome[0], outcome[1]
+            else:
+                results, ok = outcome, True
+            if not ok:
+                raise RuntimeError("l'algorithme a signalé un échec")
+
             # Traiter les résultats
             output = self._process_results(results, algorithm)
             
@@ -255,31 +278,30 @@ class QGISToolsExecutor(QObject):
             parameters = {}
         
         # Mapper les commandes courantes aux noms d'algorithmes réels
+        # Les entrées les plus spécifiques doivent précéder les plus générales
         command_map = {
-            'buffer': 'qgis:buffer',
-            'intersection': 'qgis:intersection',
-            'clip': 'qgis:clip',
-            'merge': 'qgis:mergevectorlayers',
-            'dissolve': 'qgis:dissolve',
-            'reproject': 'qgis:reprojectlayer',
-            'export': 'qgis:exportfeatures',
-            'import': 'qgis:importlayer',
-            'calculate field': 'qgis:fieldcalculator',
+            'symmetric difference': 'native:symmetricaldifference',
             'select by expression': 'qgis:selectbyexpression',
-            'select by location': 'qgis:selectbylocation',
-            'create grid': 'qgis:creategrid',
-            'convex hull': 'qgis:convexhull',
-            'difference': 'qgis:difference',
-            'symmetric difference': 'qgis:symmetricaldifference',
-            'union': 'qgis:union',
-            'points to line': 'qgis:pointstoline',
-            'line to polygon': 'qgis:linestopolygons',
-            'polygon to line': 'qgis:polygonstolines',
-            'extract by expression': 'qgis:extractbyexpression',
-            'extract by location': 'qgis:extractbylocation',
-            'join attributes': 'qgis:joinattributestable',
+            'select by location': 'native:selectbylocation',
+            'extract by expression': 'native:extractbyexpression',
+            'extract by location': 'native:extractbylocation',
+            'calculate field': 'native:fieldcalculator',
+            'join attributes': 'native:joinattributestable',
             'summarize statistics': 'qgis:statisticsbycategories',
-            'create points layer': 'qgis:createpointslayerfromtable',
+            'create points layer': 'native:createpointslayerfromtable',
+            'points to line': 'native:pointstopath',
+            'line to polygon': 'qgis:linestopolygons',
+            'polygon to line': 'native:polygonstolines',
+            'create grid': 'native:creategrid',
+            'convex hull': 'native:convexhull',
+            'buffer': 'native:buffer',
+            'intersection': 'native:intersection',
+            'clip': 'native:clip',
+            'merge': 'native:mergevectorlayers',
+            'dissolve': 'native:dissolve',
+            'reproject': 'native:reprojectlayer',
+            'difference': 'native:difference',
+            'union': 'native:union',
         }
         
         # Normaliser la commande
@@ -317,18 +339,14 @@ class QGISToolsExecutor(QObject):
             if crs is None:
                 crs = self.project.crs()
             
-            # Mapper le type de géométrie string à QgsWkbTypes
-            geom_type_map = {
-                'point': QgsWkbTypes.PointGeometry,
-                'line': QgsWkbTypes.LineGeometry,
-                'polygon': QgsWkbTypes.PolygonGeometry
-            }
-            
-            geom_type = geom_type_map.get(geometry_type.lower(), QgsWkbTypes.PointGeometry)
-            
+            # Type de géométrie pour le fournisseur « memory »
+            geom_names = {'point': 'Point', 'line': 'LineString', 'linestring': 'LineString',
+                          'polygon': 'Polygon'}
+            geom_name = geom_names.get(geometry_type.lower(), geometry_type)
+
             # Créer la couche
             layer = QgsVectorLayer(
-                f"{geometry_type}?crs={crs.authid()}",
+                f"{geom_name}?crs={crs.authid()}",
                 name,
                 "memory"
             )
@@ -337,16 +355,10 @@ class QGISToolsExecutor(QObject):
                 self._log_error(f"Échec de la création de la couche vectorielle : {name}")
                 return None
             
-            # Définir le type de géométrie
-            provider = layer.dataProvider()
-            provider.setCrs(crs)
-            
             # Ajouter des champs si fournis
             if fields:
-                layer.startEditing()
-                provider.addAttributes(fields)
+                layer.dataProvider().addAttributes(fields)
                 layer.updateFields()
-                layer.commitChanges()
             
             # Ajouter la couche au projet
             self.project.addMapLayer(layer)
@@ -379,7 +391,7 @@ class QGISToolsExecutor(QObject):
             'END_CAP_STYLE': 0,  # Arrondi
             'JOIN_STYLE': 0,    # Arrondi
             'MITER_LIMIT': 2.0,
-            'OUTPUT': 'memory:'
+            'OUTPUT': 'TEMPORARY_OUTPUT'
         }
         
         return self.execute_tool_command('buffer', parameters)
@@ -505,16 +517,8 @@ class QGISToolsExecutor(QObject):
     
     def _get_geometry_type(self, layer):
         """Obtenir le type de géométrie sous forme de chaîne."""
-        geom_type = QgsWkbTypes.geometryType(layer.geometryType())
-        type_map = {
-            QgsWkbTypes.PointGeometry: "Point",
-            QgsWkbTypes.LineGeometry: "Ligne",
-            QgsWkbTypes.PolygonGeometry: "Polygone",
-            QgsWkbTypes.NullGeometry: "Pas de géométrie",
-            QgsWkbTypes.UnknownGeometry: "Inconnu"
-        }
-        return type_map.get(geom_type, "Inconnu")
-    
+        return geometry_category(layer)
+
     def _get_field_info(self, layer):
         """Obtenir les informations de champs pour une couche."""
         fields = layer.fields()
@@ -533,20 +537,8 @@ class QGISToolsExecutor(QObject):
     
     def _get_field_type(self, field):
         """Obtenir le type de champ sous forme de chaîne."""
-        type_map = {
-            QgsField.Numeric: "numérique",
-            QgsField.Integer: "entier",
-            QgsField.Double: "décimal",
-            QgsField.String: "texte",
-            QgsField.Date: "date",
-            QgsField.Time: "heure",
-            QgsField.DateTime: "date_heure",
-            QgsField.Boolean: "booléen",
-            QgsField.Binary: "binaire"
-        }
-        
-        return type_map.get(field.type(), "inconnu")
-    
+        return field_type_name(field)
+
     def _get_extent_info(self, layer):
         """Obtenir les informations d'étendue pour une couche."""
         extent = layer.extent()
@@ -563,30 +555,12 @@ class QGISToolsExecutor(QObject):
     
     def _log_message(self, message):
         """Journaliser un message d'information."""
-        try:
-            from qgis.core import QgsMessageLog, Qgis
-            message_log = QgsMessageLog.getInstance()
-            if message_log:
-                message_log.logMessage(
-                    f"[QGIS AI Assistant] {message}",
-                    level=Qgis.Info
-                )
-        except Exception:
-            pass
-    
+        log(message, "Info")
+
     def _log_error(self, message):
         """Journaliser un message d'erreur."""
-        try:
-            from qgis.core import QgsMessageLog, Qgis
-            message_log = QgsMessageLog.getInstance()
-            if message_log:
-                message_log.logMessage(
-                    f"[QGIS AI Assistant] {message}",
-                    level=Qgis.Critical
-                )
-        except Exception:
-            pass
-    
+        log(message, "Critical")
+
     def tr(self, message):
         """Traduction d'un message."""
         return QCoreApplication.translate('QGISToolsExecutor', message)
@@ -611,15 +585,13 @@ class ToolCommandParser:
     def parse_command(self, text):
         """
         Analyser une commande à partir d'un texte.
-        
+
         Args:
             text: Le texte à analyser.
-        
+
         Returns:
             Dictionnaire avec les informations de commande analysées.
         """
-        import re
-        
         text_lower = text.lower()
         
         for command, pattern in self.command_patterns.items():

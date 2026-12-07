@@ -4,21 +4,50 @@ Gestionnaire de conversations pour l'Assistant IA QGIS.
 Ce module fournit des fonctionnalités pour :
 - Gérer plusieurs conversations simultanément
 - Sauvegarder et charger l'historique des conversations
-- Changer entre différentes conversations
-- Conserver les conversations entre les sessions
+- Construire l'historique transmis au modèle de langage
+- Exporter les conversations (JSON ou Markdown) et les importer
 """
 
-import os
 import json
+import os
+import shutil
+import uuid
 from datetime import datetime
-from qgis.PyQt.QtCore import QObject, pyqtSignal, QSettings, QCoreApplication
-from qgis.core import QgsProject
+
+from qgis.PyQt.QtCore import QObject, pyqtSignal, QCoreApplication
+
+from .prompts import execution_feedback_prompt
+from .utils import log
+
+#: Types de messages :
+#: - "chat" : échange normal utilisateur/IA, transmis au modèle ;
+#: - "execution" : résultat d'exécution de code, transmis au modèle ;
+#: - "info" : information locale (analyse du projet, liste d'outils), non transmise ;
+#: - "error" : message d'erreur, non transmis.
+CONTEXT_KINDS = ("chat", "execution")
+
+
+def _new_id(prefix):
+    return f"{prefix}_{uuid.uuid4().hex[:16]}"
+
+
+def _parse_datetime(value):
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return datetime.now()
+
+
+def _guess_format(content, is_user):
+    if is_user:
+        return "plain"
+    return "html" if (content or "").lstrip().startswith("<") else "markdown"
 
 
 class Conversation:
     """
     Représente une seule conversation avec l'IA.
-    
+
     Attributs:
         id: Identifiant unique pour la conversation
         title: Titre d'affichage pour la conversation
@@ -27,49 +56,104 @@ class Conversation:
         updated_at: Horodatage de la dernière mise à jour
         is_active: Si cette conversation est la conversation active actuelle
     """
-    
+
     def __init__(self, conv_id=None, title="Nouvelle conversation"):
-        """
-        Initialiser une nouvelle conversation.
-        
-        Args:
-            conv_id: Identifiant unique (en génère un si non fourni)
-            title: Titre d'affichage pour la conversation
-        """
-        self.id = conv_id or self._generate_id()
+        self.id = conv_id or _new_id("conv")
         self.title = title
         self.messages = []
         self.created_at = datetime.now()
         self.updated_at = datetime.now()
         self.is_active = False
-    
-    def _generate_id(self):
-        """Générer un identifiant de conversation unique."""
-        return f"conv_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
-    
-    def add_message(self, content, is_user=False):
+
+    def add_message(self, content, is_user=False, kind="chat", fmt=None, meta=None):
         """
         Ajouter un message à la conversation.
-        
+
         Args:
-            content: Le contenu du message
-            is_user: Si le message vient de l'utilisateur
+            content: Le contenu du message.
+            is_user: Si le message vient de l'utilisateur.
+            kind: "chat", "execution", "info" ou "error".
+            fmt: "plain", "markdown" ou "html" (deviné si absent).
+            meta: Métadonnées facultatives (dict sérialisable en JSON).
         """
         message = {
-            'id': self._generate_message_id(),
+            'id': _new_id("msg"),
             'content': content,
             'is_user': is_user,
             'timestamp': datetime.now(),
-            'role': 'user' if is_user else 'assistant'
+            'role': 'user' if is_user else 'assistant',
+            'kind': kind,
+            'format': fmt or _guess_format(content, is_user),
+            'meta': meta or {},
         }
         self.messages.append(message)
         self.updated_at = datetime.now()
         return message
-    
-    def _generate_message_id(self):
-        """Générer un identifiant de message unique."""
-        return f"msg_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
-    
+
+    def remove_message(self, message_id):
+        """Supprimer un message par son identifiant."""
+        before = len(self.messages)
+        self.messages = [m for m in self.messages if m['id'] != message_id]
+        if len(self.messages) != before:
+            self.updated_at = datetime.now()
+            return True
+        return False
+
+    def clear(self):
+        """Effacer tous les messages."""
+        self.messages = []
+        self.updated_at = datetime.now()
+
+    def has_chat_messages(self):
+        return any(m.get('kind') in CONTEXT_KINDS for m in self.messages)
+
+    def llm_history(self, max_messages=20):
+        """
+        Construire l'historique à envoyer au modèle.
+
+        Args:
+            max_messages: Nombre maximal de messages récents (0 = illimité).
+
+        Returns:
+            Liste de {"role", "content"}.
+        """
+        history = []
+        for message in self.messages:
+            kind = message.get('kind', 'chat')
+            if kind not in CONTEXT_KINDS:
+                continue
+            content = message.get('content') or ''
+            if kind == 'execution':
+                meta = message.get('meta') or {}
+                content = execution_feedback_prompt(meta.get('code', ''), content,
+                                                    meta.get('success', True))
+                history.append({'role': 'user', 'content': content})
+            else:
+                history.append({'role': message.get('role', 'assistant'), 'content': content})
+        if max_messages and len(history) > max_messages:
+            history = history[-max_messages:]
+        return history
+
+    def last_message(self, role=None, kinds=None):
+        """Dernier message correspondant aux critères."""
+        for message in reversed(self.messages):
+            if role and message.get('role') != role:
+                continue
+            if kinds and message.get('kind') not in kinds:
+                continue
+            return message
+        return None
+
+    def suggested_title(self, max_length=40):
+        """Titre déduit du premier message de l'utilisateur."""
+        for message in self.messages:
+            if message.get('is_user') and message.get('kind') == 'chat':
+                text = " ".join((message.get('content') or '').split())
+                if len(text) > max_length:
+                    text = text[:max_length - 1].rstrip() + "…"
+                return text or None
+        return None
+
     def to_dict(self):
         """Convertir la conversation en dictionnaire pour la sérialisation."""
         return {
@@ -81,7 +165,10 @@ class Conversation:
                     'content': msg['content'],
                     'is_user': msg['is_user'],
                     'timestamp': msg['timestamp'].isoformat(),
-                    'role': msg['role']
+                    'role': msg['role'],
+                    'kind': msg.get('kind', 'chat'),
+                    'format': msg.get('format', 'markdown'),
+                    'meta': msg.get('meta') or {},
                 }
                 for msg in self.messages
             ],
@@ -89,421 +176,351 @@ class Conversation:
             'updated_at': self.updated_at.isoformat(),
             'is_active': self.is_active
         }
-    
+
+    def to_markdown(self):
+        """Exporter la conversation en Markdown lisible."""
+        lines = [f"# {self.title}", "",
+                 f"_Créée le {self.created_at.strftime('%d/%m/%Y %H:%M')}_", ""]
+        for msg in self.messages:
+            if msg.get('format') == 'html':
+                continue  # Messages d'interface (bienvenue, tableaux HTML)
+            author = "Vous" if msg['is_user'] else "Assistant IA"
+            if msg.get('kind') == 'execution':
+                author = "Exécution du code"
+            elif msg.get('kind') in ('info', 'error'):
+                author = "Information" if msg.get('kind') == 'info' else "Erreur"
+            stamp = msg['timestamp'].strftime('%H:%M:%S')
+            lines.append(f"### {author} — {stamp}")
+            lines.append("")
+            lines.append(msg.get('content') or '')
+            lines.append("")
+        return "\n".join(lines)
+
     @classmethod
     def from_dict(cls, data):
-        """
-        Créer une conversation à partir d'un dictionnaire.
-        
-        Args:
-            data: Dictionnaire avec les données de la conversation
-        
-        Returns:
-            Objet Conversation
-        """
-        conv = cls(data.get('id'), data.get('title', "Conversation"))
-        conv.created_at = datetime.fromisoformat(data.get('created_at', datetime.now().isoformat()))
-        conv.updated_at = datetime.fromisoformat(data.get('updated_at', datetime.now().isoformat()))
-        conv.is_active = data.get('is_active', False)
-        
+        """Créer une conversation à partir d'un dictionnaire."""
+        conv = cls(data.get('id'), data.get('title') or "Conversation")
+        conv.created_at = _parse_datetime(data.get('created_at'))
+        conv.updated_at = _parse_datetime(data.get('updated_at'))
+        conv.is_active = bool(data.get('is_active', False))
+
         for msg_data in data.get('messages', []):
-            msg = {
-                'id': msg_data.get('id'),
-                'content': msg_data.get('content'),
-                'is_user': msg_data.get('is_user', False),
-                'timestamp': datetime.fromisoformat(msg_data.get('timestamp', datetime.now().isoformat())),
-                'role': msg_data.get('role', 'assistant')
-            }
-            conv.messages.append(msg)
-        
+            is_user = bool(msg_data.get('is_user', False))
+            content = msg_data.get('content') or ''
+            fmt = msg_data.get('format') or _guess_format(content, is_user)
+            kind = msg_data.get('kind')
+            if not kind:
+                # Anciennes versions : les messages HTML étaient des messages d'interface
+                kind = 'info' if fmt == 'html' else 'chat'
+            conv.messages.append({
+                'id': msg_data.get('id') or _new_id("msg"),
+                'content': content,
+                'is_user': is_user,
+                'timestamp': _parse_datetime(msg_data.get('timestamp')),
+                'role': msg_data.get('role') or ('user' if is_user else 'assistant'),
+                'kind': kind,
+                'format': fmt,
+                'meta': msg_data.get('meta') or {},
+            })
         return conv
 
 
 class ConversationManager(QObject):
     """
     Gestionnaire pour les conversations IA multiples.
-    
-    Cette classe gère :
-    - La création et la gestion de plusieurs conversations
-    - La sauvegarde et le chargement des conversations dans/es le stockage
-    - Le changement entre les conversations
-    - La conservation de l'historique des conversations
+
+    Signaux :
+        conversation_created(Conversation)
+        conversation_switched(Conversation)
+        conversation_deleted(str)
+        conversation_updated(Conversation)  : titre ou contenu modifié en bloc
+        message_added(Conversation, dict)    : un message a été ajouté
     """
-    
-    # Signaux
-    conversation_created = pyqtSignal(Conversation)
-    conversation_switched = pyqtSignal(Conversation)
+
+    conversation_created = pyqtSignal(object)
+    conversation_switched = pyqtSignal(object)
     conversation_deleted = pyqtSignal(str)
-    conversation_updated = pyqtSignal(Conversation)
+    conversation_updated = pyqtSignal(object)
+    message_added = pyqtSignal(object, dict)
     conversations_loaded = pyqtSignal(list)
-    
+
+    DEFAULT_TITLE = "Nouvelle conversation"
+
     def __init__(self, settings=None, storage_dir=None):
         """
         Initialiser le gestionnaire de conversations.
-        
+
         Args:
-            settings: Objet QSettings pour stocker les préférences
-            storage_dir: Répertoire pour stocker les données de conversation
+            settings: Objet QSettings (conservé pour compatibilité).
+            storage_dir: Répertoire de stockage (par défaut ~/.qgis_ai_assistant/conversations).
         """
         super().__init__()
-        self.settings = settings or QSettings("QGIS_AI_Assistant", "Settings")
-        self.storage_dir = storage_dir
-        
-        # Initialiser la liste des conversations
+        self.settings = settings
+        self.storage_dir = storage_dir or self._get_default_storage_dir()
         self.conversations = []
-        
-        # Conversation actuelle
         self.current_conversation = None
-        
-        # Initialiser le stockage
-        if not self.storage_dir:
-            self.storage_dir = self._get_default_storage_dir()
-        
-        # S'assurer que le répertoire de stockage existe
+
         os.makedirs(self.storage_dir, exist_ok=True)
-        
-        # Charger les conversations existantes
         self._load_conversations()
-        
-        # Créer une nouvelle conversation si aucune n'existe
+
         if not self.conversations:
             self.create_conversation()
-    
-    def _get_default_storage_dir(self):
+        elif not self.current_conversation:
+            self.current_conversation = self.conversations[0]
+            self.current_conversation.is_active = True
+
+    @staticmethod
+    def _get_default_storage_dir():
         """Obtenir le répertoire de stockage par défaut."""
-        # Essayer d'utiliser le répertoire du projet QGIS si disponible
-        try:
-            from qgis.core import QgsProject
-            project = QgsProject.instance()
-            project_path = project.fileName()
-            if project_path:
-                return os.path.join(os.path.dirname(project_path), "ai_assistant_conversations")
-        except Exception:
-            pass
-        
-        # Utiliser le répertoire personnel de l'utilisateur
-        home_dir = os.path.expanduser("~")
-        return os.path.join(home_dir, ".qgis_ai_assistant", "conversations")
-    
-    def create_conversation(self, title="Nouvelle conversation"):
-        """
-        Créer une nouvelle conversation.
-        
-        Args:
-            title: Titre pour la nouvelle conversation
-        
-        Returns:
-            Le nouvel objet Conversation
-        """
-        # Désactiver la conversation actuelle si elle existe
+        return os.path.join(os.path.expanduser("~"), ".qgis_ai_assistant", "conversations")
+
+    @property
+    def storage_file(self):
+        return os.path.join(self.storage_dir, 'conversations.json')
+
+    # -- Gestion des conversations --------------------------------------------
+
+    def create_conversation(self, title=None):
+        """Créer une nouvelle conversation et la rendre active."""
         if self.current_conversation:
             self.current_conversation.is_active = False
-        
-        # Créer une nouvelle conversation
-        new_conv = Conversation(title=title)
+
+        new_conv = Conversation(title=title or self.tr(self.DEFAULT_TITLE))
         new_conv.is_active = True
         self.conversations.insert(0, new_conv)
         self.current_conversation = new_conv
-        
-        # Émettre le signal
+
         self.conversation_created.emit(new_conv)
         self.conversation_switched.emit(new_conv)
-        
-        # Sauvegarder les conversations
         self._save_conversations()
-        
         return new_conv
-    
+
     def switch_conversation(self, conv_id):
-        """
-        Changer vers une autre conversation.
-        
-        Args:
-            conv_id: ID de la conversation vers laquelle changer
-        
-        Returns:
-            True si la conversation a été trouvée et changée, False sinon
-        """
-        for conv in self.conversations:
-            if conv.id == conv_id:
-                # Désactiver la conversation actuelle
-                if self.current_conversation:
-                    self.current_conversation.is_active = False
-                
-                # Activer la nouvelle conversation
-                conv.is_active = True
-                self.current_conversation = conv
-                
-                # Émettre le signal
-                self.conversation_switched.emit(conv)
-                
-                # Sauvegarder les conversations
-                self._save_conversations()
-                
-                return True
-        
-        return False
-    
+        """Changer de conversation active. Retourne True si trouvée."""
+        conv = self.get_conversation(conv_id)
+        if conv is None:
+            return False
+        if conv is self.current_conversation:
+            return True
+        if self.current_conversation:
+            self.current_conversation.is_active = False
+        conv.is_active = True
+        self.current_conversation = conv
+        self.conversation_switched.emit(conv)
+        self._save_conversations()
+        return True
+
     def delete_conversation(self, conv_id):
-        """
-        Supprimer une conversation.
-        
-        Args:
-            conv_id: ID de la conversation à supprimer
-        
-        Returns:
-            True si la conversation a été trouvée et supprimée, False sinon
-        """
-        for i, conv in enumerate(self.conversations):
-            if conv.id == conv_id:
-                # Ne pas supprimer si c'est la dernière conversation
-                if len(self.conversations) <= 1:
-                    # Juste la vider
-                    conv.messages = []
-                    conv.title = self.tr("Nouvelle conversation")
-                    conv.updated_at = datetime.now()
-                    self.conversation_updated.emit(conv)
-                    self._save_conversations()
-                    return True
-                
-                # Supprimer la conversation
-                del self.conversations[i]
-                
-                # Si c'était la conversation actuelle, changer vers une autre
-                if self.current_conversation and self.current_conversation.id == conv_id:
-                    if self.conversations:
-                        self.current_conversation = self.conversations[0]
-                        self.current_conversation.is_active = True
-                    else:
-                        self.current_conversation = None
-                
-                # Émettre le signal
-                self.conversation_deleted.emit(conv_id)
-                
-                # Sauvegarder les conversations
-                self._save_conversations()
-                
-                return True
-        
-        return False
-    
+        """Supprimer une conversation (la dernière est seulement vidée)."""
+        conv = self.get_conversation(conv_id)
+        if conv is None:
+            return False
+
+        if len(self.conversations) <= 1:
+            conv.clear()
+            conv.title = self.tr(self.DEFAULT_TITLE)
+            self.conversation_updated.emit(conv)
+            self._save_conversations()
+            return True
+
+        was_current = conv is self.current_conversation
+        self.conversations.remove(conv)
+        self.conversation_deleted.emit(conv_id)
+
+        if was_current:
+            self.current_conversation = None
+            self.switch_conversation(self.conversations[0].id)
+        self._save_conversations()
+        return True
+
     def get_conversation(self, conv_id):
-        """
-        Obtenir une conversation par son ID.
-        
-        Args:
-            conv_id: ID de la conversation à obtenir
-        
-        Returns:
-            Objet Conversation ou None si non trouvé
-        """
+        """Obtenir une conversation par son ID (ou None)."""
         for conv in self.conversations:
             if conv.id == conv_id:
                 return conv
         return None
-    
+
     def get_all_conversations(self):
         """Obtenir toutes les conversations."""
         return self.conversations
-    
+
     def get_current_conversation(self):
         """Obtenir la conversation active actuelle."""
         return self.current_conversation
-    
-    def add_message_to_current(self, content, is_user=False):
-        """
-        Ajouter un message à la conversation actuelle.
-        
-        Args:
-            content: Contenu du message
-            is_user: Si le message vient de l'utilisateur
-        
-        Returns:
-            Le message ajouté ou None s'il n'y a pas de conversation actuelle
-        """
-        if not self.current_conversation:
-            # Créer une nouvelle conversation si aucune n'existe
-            self.create_conversation()
-        
-        message = self.current_conversation.add_message(content, is_user)
-        self.conversation_updated.emit(self.current_conversation)
+
+    def add_message(self, conv_id, content, is_user=False, kind="chat", fmt=None, meta=None):
+        """Ajouter un message à une conversation donnée."""
+        conv = self.get_conversation(conv_id)
+        if conv is None:
+            return None
+        message = conv.add_message(content, is_user, kind, fmt, meta)
+        self.message_added.emit(conv, message)
+
+        # Titre automatique à partir du premier message de l'utilisateur
+        if is_user and kind == "chat" and conv.title == self.tr(self.DEFAULT_TITLE):
+            title = conv.suggested_title()
+            if title:
+                conv.title = title
+                self.conversation_updated.emit(conv)
+
         self._save_conversations()
         return message
-    
-    def rename_conversation(self, conv_id, new_title):
-        """
-        Renommer une conversation.
-        
-        Args:
-            conv_id: ID de la conversation à renommer
-            new_title: Nouveau titre pour la conversation
-        
-        Returns:
-            True si la conversation a été trouvée et renommée, False sinon
-        """
-        for conv in self.conversations:
-            if conv.id == conv_id:
-                conv.title = new_title
-                conv.updated_at = datetime.now()
-                self.conversation_updated.emit(conv)
-                self._save_conversations()
-                return True
-        return False
-    
-    def clear_all_conversations(self):
-        """Effacer toutes les conversations."""
-        confirm = True  # Dans une utilisation réelle, cela viendrait de la confirmation de l'utilisateur
-        
-        if confirm:
-            self.conversations = []
-            self.current_conversation = None
-            
-            # Sauvegarder la liste vide
-            self._save_conversations()
-            
-            # Créer une nouvelle conversation vide
+
+    def add_message_to_current(self, content, is_user=False, kind="chat", fmt=None, meta=None):
+        """Ajouter un message à la conversation actuelle."""
+        if not self.current_conversation:
             self.create_conversation()
-            
+        return self.add_message(self.current_conversation.id, content, is_user, kind, fmt, meta)
+
+    def remove_message(self, conv_id, message_id):
+        """Supprimer un message d'une conversation."""
+        conv = self.get_conversation(conv_id)
+        if conv and conv.remove_message(message_id):
+            self.conversation_updated.emit(conv)
+            self._save_conversations()
             return True
         return False
-    
+
+    def clear_conversation(self, conv_id):
+        """Vider une conversation."""
+        conv = self.get_conversation(conv_id)
+        if conv is None:
+            return False
+        conv.clear()
+        self.conversation_updated.emit(conv)
+        self._save_conversations()
+        return True
+
+    def rename_conversation(self, conv_id, new_title):
+        """Renommer une conversation."""
+        conv = self.get_conversation(conv_id)
+        if conv is None or not new_title:
+            return False
+        conv.title = new_title
+        conv.updated_at = datetime.now()
+        self.conversation_updated.emit(conv)
+        self._save_conversations()
+        return True
+
+    def clear_all_conversations(self):
+        """Supprimer toutes les conversations et en créer une nouvelle."""
+        for conv in list(self.conversations):
+            self.conversations.remove(conv)
+            self.conversation_deleted.emit(conv.id)
+        self.current_conversation = None
+        self.create_conversation()
+        return True
+
+    # -- Persistance ----------------------------------------------------------
+
+    def save(self):
+        """Sauvegarder toutes les conversations."""
+        self._save_conversations()
+
     def _save_conversations(self):
-        """Sauvegarder toutes les conversations dans le stockage."""
+        """Sauvegarder toutes les conversations (écriture atomique + copie de secours)."""
         try:
             data = {
+                'version': 2,
                 'conversations': [conv.to_dict() for conv in self.conversations],
                 'saved_at': datetime.now().isoformat()
             }
-            
-            filepath = os.path.join(self.storage_dir, 'conversations.json')
-            
-            # Créer le répertoire parent s'il n'existe pas
             os.makedirs(self.storage_dir, exist_ok=True)
-            
-            # Écrire dans le fichier
-            with open(filepath, 'w', encoding='utf-8') as f:
+            filepath = self.storage_file
+            tmp_path = filepath + ".tmp"
+            with open(tmp_path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
-            
-            # Sauvegarder aussi une copie de secours
-            backup_filepath = os.path.join(self.storage_dir, 'conversations_backup.json')
-            with open(backup_filepath, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-        
-        except Exception as e:
-            self._log_error(f"Erreur lors de la sauvegarde des conversations : {str(e)}")
-    
-    def _load_conversations(self):
-        """Charger les conversations depuis le stockage."""
-        try:
-            filepath = os.path.join(self.storage_dir, 'conversations.json')
-            
             if os.path.exists(filepath):
+                shutil.copyfile(filepath,
+                                os.path.join(self.storage_dir, 'conversations_backup.json'))
+            os.replace(tmp_path, filepath)
+        except Exception as e:
+            log(f"Erreur lors de la sauvegarde des conversations : {e}", "Critical")
+
+    def _load_conversations(self):
+        """Charger les conversations (avec repli sur la copie de secours)."""
+        candidates = [self.storage_file,
+                      os.path.join(self.storage_dir, 'conversations_backup.json')]
+        for filepath in candidates:
+            if not os.path.exists(filepath):
+                continue
+            try:
                 with open(filepath, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                
-                self.conversations = []
-                
-                for conv_data in data.get('conversations', []):
-                    conv = Conversation.from_dict(conv_data)
-                    self.conversations.append(conv)
-                    
-                    # Définir la première conversation comme active si aucune n'est active
-                    if conv.is_active and not self.current_conversation:
-                        self.current_conversation = conv
-                
-                # Si aucune conversation n'existe, en créer une par défaut
-                if not self.conversations:
-                    self.create_conversation()
-                else:
-                    # Émettre le signal que les conversations ont été chargées
-                    self.conversations_loaded.emit(self.conversations)
-        
-        except Exception as e:
-            self._log_error(f"Erreur lors du chargement des conversations : {str(e)}")
-            # Créer une conversation par défaut si le chargement échoue
-            self.create_conversation()
-    
+                conversations = [Conversation.from_dict(c)
+                                 for c in data.get('conversations', [])]
+            except Exception as e:
+                log(f"Erreur lors du chargement de {filepath} : {e}", "Warning")
+                continue
+
+            self.conversations = conversations
+            self.current_conversation = next((c for c in conversations if c.is_active), None)
+            for conv in conversations:
+                conv.is_active = conv is self.current_conversation
+            if conversations:
+                self.conversations_loaded.emit(self.conversations)
+            return
+
     def export_conversation(self, conv_id, filepath=None):
         """
         Exporter une conversation vers un fichier.
-        
-        Args:
-            conv_id: ID de la conversation à exporter
-            filepath: Chemin vers lequel exporter (optionnel)
-        
+
+        Le format dépend de l'extension : ``.md`` (Markdown) ou JSON sinon.
+
         Returns:
-            Chemin vers le fichier exporté ou None en cas d'échec
+            Chemin du fichier exporté ou None en cas d'échec.
         """
         conv = self.get_conversation(conv_id)
         if not conv:
             return None
-        
+
         if not filepath:
-            # Générer un chemin de fichier par défaut
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            safe_title = conv.title.replace('/', '_').replace('\\', '_')
-            filename = f"{safe_title}_{timestamp}.json"
-            filepath = os.path.join(self.storage_dir, 'exports', filename)
+            safe_title = "".join(c if c.isalnum() or c in "-_ " else "_" for c in conv.title)
+            filepath = os.path.join(self.storage_dir, 'exports',
+                                    f"{safe_title.strip() or 'conversation'}_{timestamp}.json")
             os.makedirs(os.path.dirname(filepath), exist_ok=True)
-        
+
         try:
-            data = {
-                'conversation': conv.to_dict(),
-                'exported_at': datetime.now().isoformat()
-            }
-            
             with open(filepath, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            
+                if filepath.lower().endswith(('.md', '.markdown')):
+                    f.write(conv.to_markdown())
+                else:
+                    json.dump({'conversation': conv.to_dict(),
+                               'exported_at': datetime.now().isoformat()},
+                              f, indent=2, ensure_ascii=False)
             return filepath
-        
         except Exception as e:
-            self._log_error(f"Erreur lors de l'export de la conversation : {str(e)}")
+            log(f"Erreur lors de l'export de la conversation : {e}", "Critical")
             return None
-    
+
     def import_conversation(self, filepath):
         """
-        Importer une conversation depuis un fichier.
-        
-        Args:
-            filepath: Chemin vers le fichier à importer
-        
+        Importer une conversation depuis un fichier JSON exporté.
+
         Returns:
-            Objet Conversation ou None en cas d'échec de l'import
+            La conversation importée (devenue active) ou None en cas d'échec.
         """
         try:
             with open(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            
-            conv_data = data.get('conversation', {})
-            conv = Conversation.from_dict(conv_data)
-            
-            # Ajouter aux conversations
-            conv.is_active = False
-            self.conversations.append(conv)
-            
-            # Sauvegarder toutes les conversations
-            self._save_conversations()
-            
-            return conv
-        
+            conv = Conversation.from_dict(data.get('conversation', data))
         except Exception as e:
-            self._log_error(f"Erreur lors de l'import de la conversation : {str(e)}")
+            log(f"Erreur lors de l'import de la conversation : {e}", "Critical")
             return None
-    
-    def _log_error(self, message):
-        """Journaliser un message d'erreur."""
-        try:
-            from qgis.core import QgsMessageLog, Qgis
-            message_log = QgsMessageLog.getInstance()
-            if message_log:
-                message_log.logMessage(
-                    f"[QGIS AI Assistant Conversation Manager] {message}",
-                    level=Qgis.Critical
-                )
-        except Exception:
-            pass
-    
+
+        if self.get_conversation(conv.id):
+            conv.id = _new_id("conv")
+        if self.current_conversation:
+            self.current_conversation.is_active = False
+        conv.is_active = True
+        self.conversations.insert(0, conv)
+        self.current_conversation = conv
+        self.conversation_created.emit(conv)
+        self.conversation_switched.emit(conv)
+        self._save_conversations()
+        return conv
+
     def tr(self, message):
         """Traduction d'un message."""
         return QCoreApplication.translate('ConversationManager', message)
