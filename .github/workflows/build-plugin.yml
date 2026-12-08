@@ -68,15 +68,33 @@ jobs:
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          zip -r "Assistant_IA_QGIS_v${version}.zip" qgis_ai_assistant \
+          zip -r -X "Assistant_IA_QGIS_v${version}.zip" qgis_ai_assistant \
             -x '*/__pycache__/*' '*.pyc' '*/.DS_Store' '*.backup'
 
-      - name: Upload plugin ZIP
+          # Copie du dossier du plugin pour l'artefact installable : GitHub
+          # compresse lui-même l'artefact, dont la racine sera « qgis_ai_assistant/ »
+          mkdir -p package
+          unzip -q "Assistant_IA_QGIS_v${version}.zip" -d package
+          test -f package/qgis_ai_assistant/metadata.txt
+          test -f package/qgis_ai_assistant/__init__.py
+
+      # Artefact téléchargé par l'utilisateur : le ZIP obtenu s'installe directement
+      # dans QGIS (Installer depuis un fichier ZIP), sans ZIP emballé dans un autre
+      - name: Upload installable plugin
         uses: actions/upload-artifact@v4
         with:
           name: Assistant_IA_QGIS_v${{ steps.package.outputs.version }}
+          path: package/
+          if-no-files-found: error
+
+      # ZIP du plugin pour la publication sur une release
+      - name: Upload plugin ZIP for releases
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-zip
           path: Assistant_IA_QGIS_v${{ steps.package.outputs.version }}.zip
           if-no-files-found: error
+          retention-days: 1
 
   publish-release:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
@@ -88,7 +106,7 @@ jobs:
       - name: Download plugin ZIP
         uses: actions/download-artifact@v4
         with:
-          name: Assistant_IA_QGIS_v${{ needs.build.outputs.version }}
+          name: plugin-zip
 
       - name: Attach plugin ZIP to release
         env:
