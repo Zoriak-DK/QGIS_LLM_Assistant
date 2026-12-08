@@ -71,6 +71,16 @@ class AuthManagerStore:
             return None
         if manager is None:
             return None
+        # QGIS 3.40+ (et donc QGIS 4) initialise la base d'authentification à la
+        # demande : sans cela, configIds() peut renvoyer une liste vide au démarrage
+        # et la clé enregistrée semble perdue.
+        ensure = getattr(manager, "ensureInitialized", None)
+        if callable(ensure):
+            try:
+                ensure()
+            except Exception as exc:  # noqa: BLE001
+                log(f"Initialisation de la base d'authentification impossible : {exc}",
+                    "Warning")
         try:
             if manager.isDisabled():
                 return None
@@ -79,8 +89,15 @@ class AuthManagerStore:
         return cls(manager)
 
     def exists(self, authcfg):
+        if not authcfg:
+            return False
         try:
-            return bool(authcfg) and authcfg in list(self.manager.configIds())
+            if authcfg in list(self.manager.configIds()):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:  # Repli : configurations disponibles (sans déchiffrement)
+            return authcfg in dict(self.manager.availableAuthMethodConfigs())
         except Exception:  # noqa: BLE001
             return False
 

@@ -380,12 +380,20 @@ def _populate_core(core):
             self.configs = {}
             self.refuse = False
             self.disabled = False
+            self.lazy = False          # Simule l'initialisation à la demande (QGIS 3.40+)
+            self.initialized = False
             self._counter = 0
+
+        def ensureInitialized(self):
+            self.initialized = True
+            return True
 
         def isDisabled(self):
             return self.disabled
 
         def configIds(self):
+            if self.lazy and not self.initialized:
+                return []
             return list(self.configs)
 
         def storeAuthenticationConfig(self, config, overwrite=False):

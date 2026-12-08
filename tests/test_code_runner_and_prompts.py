@@ -207,3 +207,16 @@ def test_execution_timeout_interrupts_infinite_loop():
     caught = execute_code("while True:\n    try:\n        pass\n    except Exception:\n"
                           "        pass", timeout=1)
     assert not caught.success
+
+
+def test_api_key_survives_lazy_auth_initialization(fake_settings, auth_manager):
+    """QGIS 3.40+ : la base d'authentification n'est chargée qu'à la demande."""
+    from qgis_ai_assistant.config import PluginSettings
+    PluginSettings(fake_settings).set_api_key("sk-persistante")
+    # Nouvelle session QGIS : base pas encore initialisée
+    auth_manager.lazy, auth_manager.initialized = True, False
+    prefs = PluginSettings(fake_settings)
+    assert prefs.has_api_key()
+    assert prefs.api_key() == "sk-persistante"
+    prefs.set_api_key("sk-nouvelle")  # Mise à jour, pas une seconde configuration
+    assert len(auth_manager.configs) == 1

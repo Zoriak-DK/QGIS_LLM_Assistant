@@ -2,6 +2,12 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.1] - 2026-12-08
+
+### Corrigé
+- **Clé API perdue entre deux sessions** (QGIS 3.40+ et QGIS 4) : la base d'authentification de QGIS n'est plus chargée au démarrage mais à la demande. Le plugin ne trouvait donc pas la clé enregistrée (« La clé API n'est pas configurée ») et en créait une nouvelle copie à chaque enregistrement. La base est désormais initialisée avant toute lecture.
+- **Défilement de la discussion** : à chaque réponse, la vue descendait jusqu'à la fin du message. Le début de la réponse reste maintenant en haut de la vue (y compris pendant le streaming) ; la vue ne bouge plus si vous avez fait défiler la discussion vous-même.
+
 ## [1.2.0] - 2026-12-08
 
 ### Ajouté
