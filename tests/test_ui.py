@@ -375,3 +375,19 @@ def test_settings_dialog_saves_execution_timeout(qapp, iface, fake_settings):
     dialog.timeout_exec_input.setValue(0)
     dialog._save_settings()
     assert fake_settings.values["execution_timeout"] == 0
+
+
+def test_long_answer_keeps_its_beginning_visible(qapp, widget, monkeypatch):
+    long_answer = "Début de la réponse\n\n" + "\n\n".join(f"Ligne {i}" for i in range(200))
+    monkeypatch.setattr(LLMClient, "chat", lambda self, *a, **k: long_answer)
+    widget.prefs.set("streaming", False)
+    widget.send_text("Question")
+    conv = widget.conversation_manager.current_conversation
+    assert wait_until(qapp, lambda: len(conv.messages) == 2)
+    view = widget.current_view()
+    bubble = view._bubbles[conv.messages[1]["id"]]
+    bar = view.verticalScrollBar()
+    assert wait_until(qapp, lambda: bar.maximum() > 0 and
+                      bar.value() == view._message_target(bubble))
+    # Le début de la réponse est en haut de la vue, pas sa fin
+    assert bar.value() < bar.maximum()

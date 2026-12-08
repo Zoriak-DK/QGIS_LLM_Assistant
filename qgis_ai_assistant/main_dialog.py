@@ -519,6 +519,12 @@ class ChatView(QScrollArea):
         self.layout_.addStretch()
         self.setWidget(container)
 
+        # Bulle dont le début doit rester visible ; la position est recalculée quand
+        # la hauteur du contenu change (mise en page différée par Qt)
+        self._anchor = None
+        self._auto_scroll_value = None
+        self.verticalScrollBar().rangeChanged.connect(self._on_range_changed)
+
     def set_welcome(self, html):
         self.welcome.setText(html)
 
@@ -546,7 +552,11 @@ class ChatView(QScrollArea):
         self._bubbles[message["id"]] = bubble
         self._update_welcome()
         if scroll:
-            self.scroll_to_bottom()
+            if message.get("is_user", False):
+                self.scroll_to_bottom()
+            else:
+                # Afficher le début de la réponse, pas sa fin
+                self.scroll_to_message(bubble)
         return bubble
 
     def message_ids(self):
@@ -560,7 +570,7 @@ class ChatView(QScrollArea):
         bubble = MessageBubble(message, allow_code=False)
         self._insert_row(bubble, False)
         self._update_welcome(force_hide=True)
-        self.scroll_to_bottom()
+        self.scroll_to_message(bubble)
         return bubble
 
     def remove_bubble(self, bubble):
@@ -595,8 +605,50 @@ class ChatView(QScrollArea):
         return bar.value() >= bar.maximum() - 60
 
     def scroll_to_bottom(self):
+        self._anchor = None
         QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(
             self.verticalScrollBar().maximum()))
+
+    def _message_target(self, bubble):
+        """Position de défilement montrant le haut de la bulle (sans dépasser la fin)."""
+        row = getattr(bubble, "row_widget", None) or bubble
+        bar = self.verticalScrollBar()
+        return max(0, min(bar.maximum(), row.y() - 8))
+
+    def _apply_anchor(self):
+        bubble = self._anchor
+        if bubble is None:
+            return
+        try:
+            target = self._message_target(bubble)
+        except RuntimeError:  # Bulle supprimée entre-temps
+            self._anchor = None
+            return
+        self._auto_scroll_value = target
+        self.verticalScrollBar().setValue(target)
+
+    def _on_range_changed(self, _minimum, _maximum):
+        # Ne suivre la bulle que si l'utilisateur n'a pas fait défiler la vue
+        if self._anchor is not None and \
+                self.verticalScrollBar().value() == self._auto_scroll_value:
+            self._apply_anchor()
+
+    def scroll_to_message(self, bubble):
+        """Faire défiler jusqu'à la fin, sauf si la bulle dépasse la hauteur visible :
+        son début reste alors en haut de la vue."""
+        self._anchor = bubble
+        self._apply_anchor()
+        QTimer.singleShot(0, self._apply_anchor)
+
+    def follow_message(self, bubble):
+        """
+        Suivre une réponse qui s'allonge (streaming) tant que son début reste visible,
+        et seulement si l'utilisateur n'a pas fait défiler la vue entre-temps.
+        """
+        if self.verticalScrollBar().value() != self._auto_scroll_value and \
+                not self.is_near_bottom():
+            return
+        self.scroll_to_message(bubble)
 
 
 class CodeConfirmDialog(QDialog):
@@ -1146,10 +1198,9 @@ class AIAssistantWidget(QWidget):
             return
         self._live_text += piece
         view = self._views.get(self._active_request[1])
-        follow = view.is_near_bottom() if view else False
         self._live_bubble.set_streaming_text(self._live_text)
-        if follow:
-            view.scroll_to_bottom()
+        if view is not None:
+            view.follow_message(self._live_bubble)
 
     def _finish_request(self):
         conv_id = self._active_request[1] if self._active_request else None
@@ -1235,8 +1286,8 @@ class AIAssistantWidget(QWidget):
         self._live_text += f"\n\n> 🔧 {label} {mark}{detail}\n\n"
         self._live_bubble.set_streaming_text(self._live_text)
         view = self._views.get(self._active_request[1]) if self._active_request else None
-        if view is not None and view.is_near_bottom():
-            view.scroll_to_bottom()
+        if view is not None:
+            view.follow_message(self._live_bubble)
 
     # -- Assistant d'expressions ------------------------------------------------------
 
