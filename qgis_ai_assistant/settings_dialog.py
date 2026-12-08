@@ -256,6 +256,32 @@ class AISettingsDialog(QDialog):
         separator = QLabel()
         form.addRow(separator)
 
+        self.tools_checkbox = QCheckBox(self.tr(
+            "Permettre à l'IA d'utiliser les outils QGIS (couches, statistiques, traitements, "
+            "styles...)"))
+        self.tools_checkbox.setToolTip(self.tr(
+            "L'IA appelle directement des outils du plugin (lister les couches, lire des "
+            "entités, vérifier une expression, exécuter un algorithme, appliquer un style...) "
+            "au lieu d'écrire du code. Nécessite un modèle compatible avec l'appel d'outils."))
+        self.tools_checkbox.toggled.connect(self._update_tools_widgets)
+        form.addRow(self.tools_checkbox)
+
+        self.confirm_tools_checkbox = QCheckBox(self.tr(
+            "Demander confirmation avant les outils qui modifient le projet"))
+        self.confirm_tools_checkbox.setToolTip(self.tr(
+            "Traitements, champs virtuels, styles et étiquettes. Même désactivée, la "
+            "confirmation reste demandée lorsqu'un traitement écrit un fichier."))
+        form.addRow("", self.confirm_tools_checkbox)
+
+        self.tool_rounds_input = QSpinBox()
+        self.tool_rounds_input.setRange(1, 50)
+        self.tool_rounds_input.setToolTip(self.tr(
+            "Nombre maximal d'allers-retours avec les outils pour une même question"))
+        form.addRow(self.tr("Appels d'outils successifs (max.) :"), self.tool_rounds_input)
+
+        separator = QLabel()
+        form.addRow(separator)
+
         self.code_checkbox = QCheckBox(self.tr(
             "Permettre l'exécution du code Python proposé par l'IA"))
         self.code_checkbox.setToolTip(self.tr(
@@ -378,6 +404,10 @@ class AISettingsDialog(QDialog):
         self.confirm_checkbox.setEnabled(self.code_checkbox.isChecked())
         self.timeout_exec_input.setEnabled(self.code_checkbox.isChecked())
         self.timeout_exec_input.setValue(prefs.get_int("execution_timeout", 0, 3600))
+        self.tools_checkbox.setChecked(prefs.get_bool("enable_tools"))
+        self.confirm_tools_checkbox.setChecked(prefs.get_bool("confirm_tool_actions"))
+        self.tool_rounds_input.setValue(prefs.get_int("max_tool_rounds", 1, 50))
+        self._update_tools_widgets()
         self._update_context_widgets()
 
         self.system_prompt_input.setPlainText(
@@ -404,6 +434,9 @@ class AISettingsDialog(QDialog):
             "enable_code_execution": self.code_checkbox.isChecked(),
             "confirm_code_execution": self.confirm_checkbox.isChecked(),
             "execution_timeout": self.timeout_exec_input.value(),
+            "enable_tools": self.tools_checkbox.isChecked(),
+            "confirm_tool_actions": self.confirm_tools_checkbox.isChecked(),
+            "max_tool_rounds": self.tool_rounds_input.value(),
             "system_prompt": self.system_prompt_input.toPlainText().strip(),
             "display_mode": self.display_combo.currentData(),
         }
@@ -437,9 +470,17 @@ class AISettingsDialog(QDialog):
         self.code_checkbox.setChecked(DEFAULTS["enable_code_execution"])
         self.confirm_checkbox.setChecked(DEFAULTS["confirm_code_execution"])
         self.timeout_exec_input.setValue(DEFAULTS["execution_timeout"])
+        self.tools_checkbox.setChecked(DEFAULTS["enable_tools"])
+        self.confirm_tools_checkbox.setChecked(DEFAULTS["confirm_tool_actions"])
+        self.tool_rounds_input.setValue(DEFAULTS["max_tool_rounds"])
         self.system_prompt_input.clear()
         self._select_data(self.display_combo, DEFAULTS["display_mode"])
         self._show_status(self.tr("Valeurs par défaut rétablies (non enregistrées)."), "info")
+
+    def _update_tools_widgets(self, *_args):
+        enabled = self.tools_checkbox.isChecked()
+        self.confirm_tools_checkbox.setEnabled(enabled)
+        self.tool_rounds_input.setEnabled(enabled)
 
     # -- Fournisseurs et modèles -----------------------------------------------------
 

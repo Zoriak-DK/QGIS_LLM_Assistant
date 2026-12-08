@@ -5,7 +5,7 @@ QGIS appelle ``classFactory(iface)`` pour instancier le plugin. Les modules
 d'interface ne sont importés qu'à ce moment-là, ce qui garde le chargement léger.
 """
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 __author__ = "Équipe Assistant IA QGIS"
 __description__ = ("Un assistant IA pour QGIS qui peut analyser des projets, exécuter des "
                    "outils et répondre aux questions des utilisateurs")

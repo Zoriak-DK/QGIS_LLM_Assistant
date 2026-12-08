@@ -2,6 +2,18 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.0] - 2026-12-08
+
+### Ajouté
+- **Outils QGIS pour l'IA (« function calling »)** : l'IA appelle directement des outils du plugin au lieu d'écrire du code, avec OpenAI, Mistral, Anthropic, Gemini, OpenRouter, Ollama, LM Studio et les services compatibles OpenAI (streaming compris) :
+  - lecture : lister les couches, décrire une couche, statistiques d'un champ, lire des entités, vérifier une expression, chercher un algorithme, aide d'un algorithme ;
+  - actions sans effet sur les données : sélectionner par expression, zoomer sur une couche ou la sélection, annuler le dernier style ;
+  - modifications (confirmées par l'utilisateur, arguments affichés) : exécuter un traitement (sorties temporaires par défaut, confirmation toujours demandée si un fichier est écrit), ajouter un champ virtuel, appliquer un style, étiqueter une couche.
+  - Les appels s'affichent en direct dans la réponse et sont résumés en bas du message ; nombre d'allers-retours limité (paramètre « Appels d'outils successifs »).
+- **Assistant d'expressions et de symbologie** (bouton **ε** et menu *Assistant IA*) : choisir une couche et un objectif (sélection, champ calculé, étiquettes ou symbologie), décrire le résultat voulu en langage naturel ; l'expression ou le style proposé est vérifié sur la couche (syntaxe, champs, évaluation, nombre d'entités correspondantes, exemples de valeurs) et renvoyé automatiquement à l'IA pour correction s'il est invalide ; proposition modifiable, bouton « Annuler le dernier style ».
+- Styles décrits par une spécification JSON validée (symbole unique, catégorisé, gradué avec méthode de classification, ensemble de règles ; dégradés QGIS ou couleurs personnalisées) au lieu de code.
+- Paramètres : activation des outils, confirmation des modifications, nombre maximal d'appels successifs.
+
 ## [1.1.1] - 2026-12-07
 
 ### Sécurité

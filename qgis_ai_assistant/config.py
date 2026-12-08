@@ -48,6 +48,9 @@ DEFAULTS = {
     "enable_code_execution": True,
     "confirm_code_execution": True,
     "execution_timeout": 300,
+    "enable_tools": True,
+    "confirm_tool_actions": True,
+    "max_tool_rounds": 10,
     "display_mode": "dock",
 }
 

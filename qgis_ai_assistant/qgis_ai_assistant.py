@@ -98,7 +98,13 @@ class QGISAIAssistant:
         self.settings_action.setObjectName("QGISAIAssistantSettingsAction")
         self.settings_action.triggered.connect(self.open_settings)
 
-        self.actions = [self.open_assistant_action, self.settings_action]
+        self.expression_action = QAction(
+            self.tr("Assistant d'expressions et de symbologie…"), main_window)
+        self.expression_action.setObjectName("QGISAIAssistantExpressionAction")
+        self.expression_action.triggered.connect(self.open_expression_assistant)
+
+        self.actions = [self.open_assistant_action, self.expression_action,
+                        self.settings_action]
 
         # Raccourci clavier personnalisable (Préférences > Raccourcis clavier)
         try:
@@ -115,6 +121,7 @@ class QGISAIAssistant:
         self.menu.setObjectName("QGISAIAssistantMenu")
         self.menu.setIcon(plugin_icon('icon.svg'))
         self.menu.addAction(self.open_assistant_action)
+        self.menu.addAction(self.expression_action)
         self.menu.addSeparator()
         self.menu.addAction(self.settings_action)
         main_window.menuBar().addMenu(self.menu)
@@ -222,6 +229,10 @@ class QGISAIAssistant:
             self.dock_widget.hide()
         else:
             self.open_assistant()
+
+    def open_expression_assistant(self):
+        """Ouvrir l'assistant d'expressions et de symbologie."""
+        self._create_assistant().open_expression_assistant()
 
     def open_settings(self):
         """Ouvrir le dialogue des paramètres de l'assistant IA."""
