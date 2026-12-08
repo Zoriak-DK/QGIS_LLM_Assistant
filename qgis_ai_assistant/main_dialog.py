@@ -9,6 +9,7 @@ Ce module fournit :
 """
 
 import html as html_lib
+import json
 import re
 import threading
 from datetime import datetime
@@ -26,6 +27,10 @@ from .code_runner import check_syntax, execute_code, extract_python_blocks, \
     find_risky_operations
 from .config import PluginSettings
 from .conversation_manager import ConversationManager
+from .ai_tools import (
+    EDIT, TOOLS_BY_NAME, QgisToolbox, ToolOutcome, call_risks, describe_call,
+    needs_confirmation, tool_definitions,
+)
 from .llm_client import LLMCancelled, LLMClient, LLMError
 from .project_analyzer import ProjectAnalyzer
 from .prompts import QUICK_PROMPTS, build_system_prompt, fix_request_prompt
@@ -132,33 +137,54 @@ def set_label_content(label, text, fmt):
 # ---------------------------------------------------------------------------
 
 class ChatWorker(QObject):
-    """Effectue l'appel au modèle dans un thread séparé."""
+    """
+    Effectue l'appel au modèle dans un thread séparé.
+
+    Avec des outils, le worker enchaîne les tours : lorsque le modèle demande des
+    appels d'outils, il émet ``tool_requested`` et attend que le thread principal
+    (seul autorisé à manipuler QGIS) lui fournisse les résultats avec
+    ``provide_tool_results``.
+    """
 
     delta = pyqtSignal(int, str)
     finished = pyqtSignal(int, str)
     failed = pyqtSignal(int, str)
     cancelled = pyqtSignal(int)
+    tool_requested = pyqtSignal(int, object)
     done = pyqtSignal()
 
-    def __init__(self, request_id, config, history, stream):
+    def __init__(self, request_id, config, history, stream, tools=None, max_tool_rounds=10):
         super().__init__()
         self.request_id = request_id
         self.config = config
         self.history = history
         self.stream = stream
+        self.tools = tools or []
+        self.max_tool_rounds = max(1, int(max_tool_rounds or 1))
         self._cancel = threading.Event()
+        self._tool_event = threading.Event()
+        self._tool_results = None
 
     def cancel(self):
         self._cancel.set()
 
+    def provide_tool_results(self, outcomes):
+        """Transmettre les résultats des outils (appelé depuis le thread principal)."""
+        self._tool_results = list(outcomes)
+        self._tool_event.set()
+
     def run(self):
         try:
-            text = LLMClient(self.config).chat(
-                self.history,
-                stream=self.stream,
-                on_delta=lambda piece: self.delta.emit(self.request_id, piece),
-                should_cancel=self._cancel.is_set,
-            )
+            client = LLMClient(self.config)
+            if self.tools:
+                text = self._run_with_tools(client)
+            else:
+                text = client.chat(
+                    self.history,
+                    stream=self.stream,
+                    on_delta=self._emit_delta,
+                    should_cancel=self._cancel.is_set,
+                )
             if self._cancel.is_set():
                 self.cancelled.emit(self.request_id)
             else:
@@ -175,6 +201,50 @@ class ChatWorker(QObject):
             if app is not None:
                 self.moveToThread(app.thread())
             self.done.emit()
+
+    def _emit_delta(self, piece):
+        self.delta.emit(self.request_id, piece)
+
+    def _run_with_tools(self, client):
+        messages = list(self.history)
+        texts = []
+        for _round in range(self.max_tool_rounds):
+            if texts and self.stream:
+                self._emit_delta("\n\n")
+            result = client.chat_turn(messages, tools=self.tools, stream=self.stream,
+                                      on_delta=self._emit_delta,
+                                      should_cancel=self._cancel.is_set)
+            if result.text.strip():
+                texts.append(result.text.strip())
+            if not result.tool_calls:
+                break
+            outcomes = self._wait_for_tools(result.tool_calls)
+            messages.append({"role": "assistant", "content": result.text,
+                             "tool_calls": result.tool_calls})
+            for call, outcome in zip(result.tool_calls, outcomes):
+                messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
+                                 "content": outcome.content, "is_error": outcome.is_error})
+        else:
+            texts.append("_[Nombre maximal d'appels d'outils atteint : la demande est "
+                         "peut-être incomplète.]_")
+        text = "\n\n".join(texts).strip()
+        if not text:
+            raise LLMError("La réponse du modèle est vide.")
+        return text
+
+    def _wait_for_tools(self, calls):
+        self._tool_results = None
+        self._tool_event.clear()
+        self.tool_requested.emit(self.request_id, list(calls))
+        while not self._tool_event.wait(0.1):
+            if self._cancel.is_set():
+                raise LLMCancelled()
+        if self._cancel.is_set():
+            raise LLMCancelled()
+        outcomes = list(self._tool_results or [])
+        while len(outcomes) < len(calls):  # Par sécurité : un résultat par appel
+            outcomes.append(ToolOutcome("Outil non exécuté.", True, "non exécuté"))
+        return outcomes
 
 
 class _ThreadRegistry(QObject):
@@ -586,6 +656,53 @@ class CodeConfirmDialog(QDialog):
 # Widget principal
 # ---------------------------------------------------------------------------
 
+class ToolConfirmDialog(QDialog):
+    """Demande de confirmation avant un outil qui modifie le projet."""
+
+    def __init__(self, call, risks, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Action demandée par l'IA"))
+        self.resize(560, 380)
+        layout = QVBoxLayout(self)
+
+        tool = TOOLS_BY_NAME.get(call.name)
+        intro = QLabel(self.tr("L'IA souhaite exécuter l'action suivante sur votre projet :")
+                       + f"<br><b>{html_lib.escape(describe_call(call))}</b>")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        if tool is not None:
+            description = QLabel(html_lib.escape(tool.description))
+            description.setWordWrap(True)
+            description.setStyleSheet("color: #616161;")
+            layout.addWidget(description)
+
+        if risks:
+            warning = QLabel("⚠ " + self.tr("Attention :") + "<ul>" + "".join(
+                f"<li>{html_lib.escape(r)}</li>" for r in risks) + "</ul>")
+            warning.setWordWrap(True)
+            warning.setStyleSheet("color: #b45309;")
+            layout.addWidget(warning)
+
+        layout.addWidget(QLabel(self.tr("Arguments :")))
+        arguments = QPlainTextEdit()
+        arguments.setReadOnly(True)
+        arguments.setFont(QFont("Monospace"))
+        arguments.setPlainText(json.dumps(call.arguments or {}, ensure_ascii=False, indent=2))
+        layout.addWidget(arguments, 1)
+
+        buttons = QDialogButtonBox()
+        run_button = buttons.addButton(self.tr("Exécuter"),
+                                       QDialogButtonBox.ButtonRole.AcceptRole)
+        cancel_button = buttons.addButton(self.tr("Refuser"),
+                                          QDialogButtonBox.ButtonRole.RejectRole)
+        run_button.setAutoDefault(False)
+        cancel_button.setDefault(True)
+        cancel_button.setFocus()
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+
 class AIAssistantWidget(QWidget):
     """
     Widget de chat de l'Assistant IA QGIS.
@@ -607,6 +724,7 @@ class AIAssistantWidget(QWidget):
 
         self.project_analyzer = ProjectAnalyzer(iface)
         self.tools_executor = QGISToolsExecutor(iface)
+        self.toolbox = QgisToolbox(iface)
         self.conversation_manager = ConversationManager(settings)
 
         self._views = {}
@@ -616,6 +734,8 @@ class AIAssistantWidget(QWidget):
         self._live_bubble = None
         self._live_text = ""
         self._sent_history = []
+        self._tool_log = []
+        self._expression_dialog = None
 
         self._setup_ui()
         self._setup_connections()
@@ -635,6 +755,10 @@ class AIAssistantWidget(QWidget):
         self.new_conv_button = self._tool_button("new.svg", self.tr("Nouvelle conversation"))
         self.analyze_button = self._tool_button("analyze.svg", self.tr("Analyser le projet"))
         self.tools_button = self._tool_button("tools.svg", self.tr("Outils disponibles"))
+        self.expression_button = self._tool_button(None, self.tr(
+            "Assistant d'expressions et de symbologie : sélection, champ calculé, "
+            "étiquettes ou style d'une couche, décrits en langage naturel"))
+        self.expression_button.setText("ε")
         self.suggestions_button = self._tool_button(None, self.tr("Suggestions"))
         self.suggestions_button.setText(self.tr("Suggestions"))
         self.suggestions_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -649,7 +773,8 @@ class AIAssistantWidget(QWidget):
         self.settings_button = self._tool_button("settings.svg", self.tr("Paramètres"))
 
         for button in (self.new_conv_button, self.analyze_button, self.tools_button,
-                       self.suggestions_button, self.regenerate_button):
+                       self.expression_button, self.suggestions_button,
+                       self.regenerate_button):
             toolbar.addWidget(button)
         toolbar.addStretch()
         toolbar.addWidget(self.more_button)
@@ -735,6 +860,7 @@ class AIAssistantWidget(QWidget):
         self.input_field.history_up.connect(self._recall_last_message)
         self.analyze_button.clicked.connect(self._analyze_project)
         self.tools_button.clicked.connect(self._show_available_tools)
+        self.expression_button.clicked.connect(self.open_expression_assistant)
         self.new_conv_button.clicked.connect(self._create_new_conversation)
         self.regenerate_button.clicked.connect(self.regenerate_last_response)
         self.settings_button.clicked.connect(self.settings_requested)
@@ -776,11 +902,13 @@ class AIAssistantWidget(QWidget):
             "<p>Je peux vous aider à :</p><ul>"
             "<li>comprendre et analyser votre projet (couches, champs, SCR) ;</li>"
             "<li>écrire des expressions QGIS et du code PyQGIS ;</li>"
-            "<li>lancer des géotraitements : le code proposé peut être exécuté "
-            "en un clic, après confirmation ;</li>"
+            "<li>lancer des géotraitements, sélectionner des entités ou styler une "
+            "couche : l'IA utilise directement les outils QGIS (les modifications sont "
+            "confirmées) ou propose du code exécutable en un clic ;</li>"
             "<li>répondre à vos questions sur les SIG et QGIS.</li></ul>"
             "<p><i>Astuce : le menu <b>Suggestions</b> propose des demandes prêtes à "
-            "l'emploi.</i></p>")
+            "l'emploi, et le bouton <b>ε</b> ouvre l'assistant d'expressions et de "
+            "symbologie.</i></p>")
         try:
             # Sans déchiffrer la clé (évite de demander le mot de passe principal)
             LLMClient(self.prefs.llm_config(with_secret=False)).check_config()
@@ -964,6 +1092,7 @@ class AIAssistantWidget(QWidget):
             custom_instructions=self.prefs.get_str("system_prompt"),
             project_context=context,
             allow_code=self.prefs.get_bool("enable_code_execution"),
+            allow_tools=self.prefs.get_bool("enable_tools"),
         )
 
     def _request_response(self, conv_id):
@@ -994,8 +1123,12 @@ class AIAssistantWidget(QWidget):
         self._live_bubble = view.add_streaming_bubble() if view else None
 
         stream = self.prefs.get_bool("streaming")
-        worker = ChatWorker(request_id, config, history, stream)
+        tools = tool_definitions() if self.prefs.get_bool("enable_tools") else None
+        self._tool_log = []
+        worker = ChatWorker(request_id, config, history, stream, tools=tools,
+                            max_tool_rounds=self.prefs.get_int("max_tool_rounds", 1, 50))
         worker.delta.connect(self._on_delta)
+        worker.tool_requested.connect(self._on_tool_requested)
         worker.finished.connect(self._on_response_received)
         worker.failed.connect(self._on_response_error)
         worker.cancelled.connect(self._on_response_cancelled)
@@ -1034,7 +1167,89 @@ class AIAssistantWidget(QWidget):
         if not self._is_current_request(request_id):
             return
         conv_id = self._finish_request()
-        self.conversation_manager.add_message(conv_id, text, is_user=False, fmt="markdown")
+        meta = None
+        if self._tool_log:
+            text += "\n\n" + self._tool_footer()
+            meta = {"tools": [{"name": call.name, "label": describe_call(call),
+                               "ok": not outcome.is_error}
+                              for call, outcome in self._tool_log]}
+        self.conversation_manager.add_message(conv_id, text, is_user=False, fmt="markdown",
+                                              meta=meta)
+
+    # -- Outils appelés par l'IA ------------------------------------------------------
+
+    def _tool_footer(self):
+        items = [f"{describe_call(call)} {'✗' if outcome.is_error else '✓'}"
+                 for call, outcome in self._tool_log]
+        return "---\n🔧 _" + self.tr("Outils utilisés :") + " " + " ; ".join(items) + "_"
+
+    def _on_tool_requested(self, request_id, calls):
+        """Exécuter dans le thread principal les outils demandés par le modèle."""
+        worker = self._active_worker
+        if not self._is_current_request(request_id) or worker is None:
+            return
+        outcomes = []
+        for call in calls:
+            outcome = self._run_tool_call(call)
+            if not self._is_current_request(request_id):
+                return  # Réponse interrompue pendant l'exécution
+            outcomes.append(outcome)
+            self._tool_log.append((call, outcome))
+        worker.provide_tool_results(outcomes)
+        if self._active_request is not None:
+            self.status_label.setText(self.tr("Réponse en cours…"))
+
+    def _run_tool_call(self, call):
+        label = describe_call(call)
+        self.status_label.setText("🔧 " + label + "…")
+        confirm = self.prefs.get_bool("confirm_tool_actions")
+        if needs_confirmation(call, confirm):
+            dialog = ToolConfirmDialog(call, call_risks(call), self)
+            if not dialog.exec():
+                outcome = ToolOutcome(
+                    "L'utilisateur a refusé cette action. Ne la relancez pas ; proposez une "
+                    "alternative ou demandez-lui ce qu'il souhaite.", True, "refusé")
+                self._show_tool_activity(label, outcome)
+                return outcome
+        tool = TOOLS_BY_NAME.get(call.name)
+        busy = tool is not None and tool.category == EDIT
+        if busy:
+            QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            outcome = self.toolbox.execute(call)
+        finally:
+            if busy:
+                QGuiApplication.restoreOverrideCursor()
+        log(f"Outil {call.name} : {'erreur' if outcome.is_error else 'succès'}"
+            + (f" ({outcome.summary})" if outcome.summary else ""),
+            "Warning" if outcome.is_error else "Info")
+        self._show_tool_activity(label, outcome)
+        return outcome
+
+    def _show_tool_activity(self, label, outcome):
+        """Afficher l'appel d'outil dans la bulle de réponse en cours."""
+        if self._live_bubble is None:
+            return
+        mark = "✗" if outcome.is_error else "✓"
+        detail = f" — {outcome.summary}" if outcome.summary else ""
+        self._live_text += f"\n\n> 🔧 {label} {mark}{detail}\n\n"
+        self._live_bubble.set_streaming_text(self._live_text)
+        view = self._views.get(self._active_request[1]) if self._active_request else None
+        if view is not None and view.is_near_bottom():
+            view.scroll_to_bottom()
+
+    # -- Assistant d'expressions ------------------------------------------------------
+
+    def open_expression_assistant(self):
+        """Ouvrir l'assistant d'expressions et de symbologie."""
+        from .expression_dialog import ExpressionAssistantDialog
+        if self._expression_dialog is None:
+            self._expression_dialog = ExpressionAssistantDialog(
+                self.iface, self.prefs, self.toolbox, self)
+        self._expression_dialog.refresh_layers()
+        self._expression_dialog.show()
+        self._expression_dialog.raise_()
+        self._expression_dialog.activateWindow()
 
     def _on_response_error(self, request_id, error):
         if not self._is_current_request(request_id):

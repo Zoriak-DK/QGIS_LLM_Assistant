@@ -221,6 +221,83 @@ class LLMCancelled(Exception):
     """La requête a été annulée par l'utilisateur."""
 
 
+#: Préfixe des identifiants d'appels d'outils générés localement (Gemini peut ne pas
+#: en fournir) : ils ne sont jamais renvoyés à l'API.
+LOCAL_CALL_PREFIX = "call_local_"
+
+
+@dataclass
+class ToolCall:
+    """Appel d'outil demandé par le modèle."""
+
+    id: str
+    name: str
+    arguments: dict = field(default_factory=dict)
+    #: Signature de raisonnement (Gemini 3) à renvoyer telle quelle avec l'appel
+    signature: str = ""
+    #: Erreur de décodage des arguments (JSON invalide), le cas échéant
+    error: str = ""
+
+    @classmethod
+    def coerce(cls, value):
+        """Accepter un ToolCall ou un dictionnaire équivalent."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict) and value.get("name"):
+            arguments = value.get("arguments")
+            return cls(id=str(value.get("id") or ""), name=str(value["name"]),
+                       arguments=arguments if isinstance(arguments, dict) else {},
+                       signature=str(value.get("signature") or ""))
+        return None
+
+
+@dataclass
+class ChatResult:
+    """Réponse d'un tour de conversation : texte et appels d'outils éventuels."""
+
+    text: str = ""
+    tool_calls: list = field(default_factory=list)
+
+
+def _parse_arguments(raw):
+    """Décoder les arguments d'un appel d'outil (dict ou chaîne JSON)."""
+    if isinstance(raw, dict):
+        return raw, ""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return {}, ""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}, "Arguments JSON invalides : " + str(raw)[:200]
+    if not isinstance(value, dict):
+        return {}, "Les arguments doivent former un objet JSON."
+    return value, ""
+
+
+def tool_definitions_payload(api, tools):
+    """
+    Convertir des définitions d'outils neutres ({"name", "description",
+    "parameters" (schéma JSON)}) au format du fournisseur.
+    """
+    tools = [t for t in tools or [] if t.get("name")]
+    if not tools:
+        return None
+    if api == "anthropic":
+        return [{"name": t["name"], "description": t.get("description", ""),
+                 "input_schema": t.get("parameters") or {"type": "object", "properties": {}}}
+                for t in tools]
+    if api == "google":
+        return [{"functionDeclarations": [
+            {"name": t["name"], "description": t.get("description", ""),
+             "parametersJsonSchema": t.get("parameters")
+             or {"type": "object", "properties": {}}}
+            for t in tools]}]
+    return [{"type": "function", "function": {
+        "name": t["name"], "description": t.get("description", ""),
+        "parameters": t.get("parameters") or {"type": "object", "properties": {}}}}
+        for t in tools]
+
+
 # ---------------------------------------------------------------------------
 # Préparation des messages et des requêtes
 # ---------------------------------------------------------------------------
@@ -229,24 +306,162 @@ def normalize_messages(messages):
     """
     Nettoyer un historique de messages pour les API strictes.
 
-    - ne garde que les rôles « user » et « assistant » avec un contenu non vide ;
-    - fusionne les messages consécutifs du même rôle ;
-    - supprime les messages « assistant » en tête (la conversation doit
-      commencer par l'utilisateur pour Anthropic et Gemini).
+    - ne garde que les rôles « user », « assistant » et « tool » avec un contenu
+      non vide (un message « assistant » peut ne contenir que des appels d'outils) ;
+    - fusionne les messages texte consécutifs du même rôle ;
+    - ne garde les résultats d'outils que s'ils répondent à un appel du message
+      « assistant » qui les précède (et retire les appels restés sans réponse) ;
+    - supprime les messages en tête jusqu'au premier message « user » (la
+      conversation doit commencer par l'utilisateur pour Anthropic et Gemini).
     """
     result = []
+    pending = None  # (message assistant, identifiants des appels sans réponse)
+
+    def close_pending():
+        nonlocal pending
+        if pending is None:
+            return
+        message, waiting = pending
+        if waiting:
+            message["tool_calls"] = [c for c in message["tool_calls"] if c.id not in waiting]
+            if not message["tool_calls"]:
+                del message["tool_calls"]
+                if not message["content"]:
+                    result.remove(message)
+        pending = None
+
     for message in messages or []:
         role = message.get("role")
-        content = (message.get("content") or "").strip()
-        if role not in ("user", "assistant") or not content:
+        content = message.get("content") or ""
+        content = content.strip() if isinstance(content, str) else str(content).strip()
+
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            if pending is None or call_id not in pending[1]:
+                continue  # Résultat orphelin
+            pending[1].discard(call_id)
+            result.append({"role": "tool", "tool_call_id": call_id,
+                           "name": str(message.get("name") or ""),
+                           "content": content or "(aucun résultat)",
+                           "is_error": bool(message.get("is_error"))})
             continue
-        if result and result[-1]["role"] == role:
-            result[-1]["content"] += "\n\n" + content
+
+        close_pending()
+        if role not in ("user", "assistant"):
+            continue
+        calls = []
+        if role == "assistant":
+            calls = [c for c in (ToolCall.coerce(v) for v in message.get("tool_calls") or [])
+                     if c is not None and c.id]
+        if calls:
+            entry = {"role": "assistant", "content": content, "tool_calls": calls}
+            result.append(entry)
+            pending = (entry, {c.id for c in calls})
+            continue
+        if not content:
+            continue
+        previous = result[-1] if result else None
+        if previous is not None and previous["role"] == role and "tool_calls" not in previous:
+            previous["content"] += "\n\n" + content
         else:
             result.append({"role": role, "content": content})
+    close_pending()
+
     while result and result[0]["role"] != "user":
         result.pop(0)
     return result
+
+
+def _has_tool_turns(msgs):
+    return any(m["role"] == "tool" or m.get("tool_calls") for m in msgs)
+
+
+def _openai_messages(msgs):
+    out = []
+    for m in msgs:
+        if m["role"] == "tool":
+            out.append({"role": "tool", "tool_call_id": m["tool_call_id"],
+                        "content": m["content"]})
+        elif m.get("tool_calls"):
+            out.append({
+                "role": "assistant",
+                "content": m["content"] or None,
+                "tool_calls": [{
+                    "id": c.id, "type": "function",
+                    "function": {"name": c.name,
+                                 "arguments": json.dumps(c.arguments or {}, ensure_ascii=False)},
+                } for c in m["tool_calls"]],
+            })
+        else:
+            out.append({"role": m["role"], "content": m["content"]})
+    return out
+
+
+def _anthropic_messages(msgs):
+    if not _has_tool_turns(msgs):
+        return [{"role": m["role"], "content": m["content"]} for m in msgs]
+    out = []
+
+    def add(role, blocks):
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(blocks)
+        else:
+            out.append({"role": role, "content": list(blocks)})
+
+    for m in msgs:
+        if m["role"] == "tool":
+            block = {"type": "tool_result", "tool_use_id": m["tool_call_id"],
+                     "content": m["content"]}
+            if m.get("is_error"):
+                block["is_error"] = True
+            add("user", [block])
+        elif m.get("tool_calls"):
+            blocks = [{"type": "text", "text": m["content"]}] if m["content"] else []
+            blocks += [{"type": "tool_use", "id": c.id, "name": c.name,
+                        "input": c.arguments or {}} for c in m["tool_calls"]]
+            add("assistant", blocks)
+        else:
+            add(m["role"], [{"type": "text", "text": m["content"]}])
+    return out
+
+
+def _google_contents(msgs):
+    contents = []
+    names = {}
+
+    def add(role, parts):
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": role, "parts": list(parts)})
+
+    for m in msgs:
+        if m["role"] == "tool":
+            key = "error" if m.get("is_error") else "result"
+            response = {"name": m.get("name") or names.get(m["tool_call_id"], ""),
+                        "response": {key: m["content"]}}
+            if not m["tool_call_id"].startswith(LOCAL_CALL_PREFIX):
+                response["id"] = m["tool_call_id"]
+            add("user", [{"functionResponse": response}])
+        elif m.get("tool_calls"):
+            parts = [{"text": m["content"]}] if m["content"] else []
+            for c in m["tool_calls"]:
+                names[c.id] = c.name
+                call = {"name": c.name, "args": c.arguments or {}}
+                if not c.id.startswith(LOCAL_CALL_PREFIX):
+                    call["id"] = c.id
+                part = {"functionCall": call}
+                if c.signature:
+                    part["thoughtSignature"] = c.signature
+                parts.append(part)
+            add("model", parts)
+        else:
+            role = "model" if m["role"] == "assistant" else "user"
+            if _has_tool_turns(msgs):
+                add(role, [{"text": m["content"]}])
+            else:
+                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+    return contents
 
 
 def _is_reasoning_openai_model(model):
@@ -254,14 +469,17 @@ def _is_reasoning_openai_model(model):
     return bool(re.match(r"^(o\d|gpt-5)", (model or "").lower()))
 
 
-def build_request(config, messages, stream=False):
+def build_request(config, messages, stream=False, tools=None):
     """
     Construire la requête HTTP pour le fournisseur configuré.
 
     Args:
         config: LLMConfig.
-        messages: Liste de dictionnaires {"role", "content"}.
+        messages: Liste de dictionnaires {"role", "content"} ; un message
+            « assistant » peut porter des ``tool_calls`` et un message « tool »
+            le résultat d'un appel (``tool_call_id``, ``name``, ``is_error``).
         stream: Demander une réponse en streaming.
+        tools: Définitions d'outils neutres (voir ``tool_definitions_payload``).
 
     Returns:
         Dictionnaire {"url", "headers", "json", "params"}.
@@ -283,7 +501,7 @@ def build_request(config, messages, stream=False):
         payload = {
             "model": config.model,
             "max_tokens": int(config.max_tokens),
-            "messages": msgs,
+            "messages": _anthropic_messages(msgs),
         }
         if config.system_prompt:
             payload["system"] = config.system_prompt
@@ -309,13 +527,7 @@ def build_request(config, messages, stream=False):
         if not config.omit_temperature and config.temperature is not None:
             generation["temperature"] = float(config.temperature)
         payload = {
-            "contents": [
-                {
-                    "role": "model" if m["role"] == "assistant" else "user",
-                    "parts": [{"text": m["content"]}],
-                }
-                for m in msgs
-            ],
+            "contents": _google_contents(msgs),
             "generationConfig": generation,
         }
         if config.system_prompt:
@@ -328,7 +540,7 @@ def build_request(config, messages, stream=False):
         chat_messages = []
         if config.system_prompt:
             chat_messages.append({"role": "system", "content": config.system_prompt})
-        chat_messages.extend(msgs)
+        chat_messages.extend(_openai_messages(msgs))
         payload = {"model": config.model, "messages": chat_messages}
 
         use_completion_tokens = config.use_max_completion_tokens or config.provider == "openai"
@@ -342,6 +554,10 @@ def build_request(config, messages, stream=False):
             payload["temperature"] = float(config.temperature)
         if stream:
             payload["stream"] = True
+
+    tools_payload = tool_definitions_payload(config.api, tools)
+    if tools_payload:
+        payload["tools"] = tools_payload
 
     return {"url": url, "headers": headers, "json": payload, "params": params}
 
@@ -375,15 +591,37 @@ def extract_text(api, data):
     Raises:
         LLMError: si la réponse ne contient pas de texte exploitable.
     """
+    result = extract_result(api, data)
+    if not result.text.strip():
+        raise LLMError("La réponse du modèle est vide.")
+    return result.text
+
+
+def extract_result(api, data):
+    """
+    Extraire le texte et les appels d'outils d'une réponse complète.
+
+    Returns:
+        ChatResult (le texte peut être vide si le modèle appelle des outils).
+
+    Raises:
+        LLMError: si la réponse ne contient ni texte ni appel d'outil.
+    """
     if not isinstance(data, dict):
         raise LLMError("Réponse inattendue de l'API.", details=str(data)[:500])
 
     if api == "anthropic":
-        texts = [
-            block.get("text", "")
-            for block in data.get("content") or []
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
+        texts = []
+        calls = []
+        for block in data.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                texts.append(block.get("text", ""))
+            elif block.get("type") == "tool_use" and block.get("name"):
+                arguments, error = _parse_arguments(block.get("input"))
+                calls.append(ToolCall(id=str(block.get("id") or _local_id(len(calls))),
+                                      name=block["name"], arguments=arguments, error=error))
         text = "".join(texts).strip()
         stop_reason = data.get("stop_reason")
         if stop_reason == "refusal" and not text:
@@ -393,9 +631,9 @@ def extract_text(api, data):
                            + (f" ({explanation})" if explanation else ""))
         if stop_reason == "max_tokens":
             text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
-        if not text.strip():
+        if not text.strip() and not calls:
             raise LLMError("La réponse du modèle est vide.", details=json.dumps(data)[:500])
-        return text
+        return ChatResult(text, calls)
 
     if api == "google":
         feedback = data.get("promptFeedback") or {}
@@ -408,12 +646,17 @@ def extract_text(api, data):
         candidate = candidates[0]
         parts = (candidate.get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        calls = []
+        for part in parts:
+            call = _google_call(part, len(calls))
+            if call is not None:
+                calls.append(call)
         if candidate.get("finishReason") == "MAX_TOKENS":
             text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
-        if not text.strip():
+        if not text.strip() and not calls:
             reason = candidate.get("finishReason", "")
             raise LLMError(f"La réponse du modèle est vide ({reason}).".replace(" ()", ""))
-        return text
+        return ChatResult(text, calls)
 
     # Format OpenAI
     choices = data.get("choices") or []
@@ -427,13 +670,38 @@ def extract_text(api, data):
             part.get("text", "") for part in content if isinstance(part, dict)
         )
     text = (content or "").strip()
-    if not text and message.get("refusal"):
+    calls = []
+    for item in message.get("tool_calls") or []:
+        function = (item or {}).get("function") or {}
+        if not function.get("name"):
+            continue
+        arguments, error = _parse_arguments(function.get("arguments"))
+        calls.append(ToolCall(id=str(item.get("id") or _local_id(len(calls))),
+                              name=function["name"], arguments=arguments, error=error))
+    if not text and not calls and message.get("refusal"):
         raise LLMError(f"Le modèle a refusé de répondre : {message['refusal']}")
     if choice.get("finish_reason") == "length":
         text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
-    if not text.strip():
+    if not text.strip() and not calls:
         raise LLMError("La réponse du modèle est vide.")
-    return text
+    return ChatResult(text, calls)
+
+
+def _local_id(index):
+    return f"{LOCAL_CALL_PREFIX}{index + 1}"
+
+
+def _google_call(part, index):
+    """Appel de fonction d'une « part » Gemini (avec sa signature éventuelle)."""
+    if not isinstance(part, dict):
+        return None
+    function = part.get("functionCall")
+    if not isinstance(function, dict) or not function.get("name"):
+        return None
+    arguments, error = _parse_arguments(function.get("args"))
+    return ToolCall(id=str(function.get("id") or _local_id(index)), name=function["name"],
+                    arguments=arguments, error=error,
+                    signature=str(part.get("thoughtSignature") or ""))
 
 
 def iter_sse_data(lines):
@@ -478,9 +746,49 @@ def iter_stream_text(api, lines):
     Raises:
         LLMError: si le flux signale une erreur ou un refus.
     """
+    for kind, value in iter_stream_events(api, lines):
+        if kind == "text":
+            yield value
+
+
+def iter_stream_events(api, lines):
+    """
+    Analyser une réponse streamée.
+
+    Yields:
+        Couples ("text", fragment) dans l'ordre de réception, puis ("tool_call",
+        ToolCall) pour chaque appel d'outil complet.
+
+    Raises:
+        LLMError: si le flux signale une erreur ou un refus.
+    """
+    openai_calls = {}      # index -> {"id", "name", "arguments"}
+    anthropic_blocks = {}  # index -> {"id", "name", "json"}
+    emitted = 0
+
+    def flush_openai():
+        nonlocal emitted
+        for index in sorted(openai_calls):
+            entry = openai_calls[index]
+            if not entry["name"]:
+                continue
+            arguments, error = _parse_arguments(entry["arguments"])
+            yield ToolCall(id=entry["id"] or _local_id(emitted), name=entry["name"],
+                           arguments=arguments, error=error)
+            emitted += 1
+        openai_calls.clear()
+
+    def anthropic_call(entry):
+        nonlocal emitted
+        arguments, error = _parse_arguments(entry["json"] or "{}")
+        call = ToolCall(id=entry["id"] or _local_id(emitted), name=entry["name"],
+                        arguments=arguments, error=error)
+        emitted += 1
+        return call
+
     for data in iter_sse_data(lines):
         if data.strip() == "[DONE]":
-            return
+            break
         try:
             event = json.loads(data)
         except ValueError:
@@ -493,36 +801,79 @@ def iter_stream_text(api, lines):
 
         if api == "anthropic":
             event_type = event.get("type")
-            if event_type == "content_block_delta":
+            if event_type == "content_block_start":
+                block = event.get("content_block") or {}
+                if block.get("type") == "tool_use":
+                    initial = block.get("input")
+                    anthropic_blocks[event.get("index", 0)] = {
+                        "id": str(block.get("id") or ""), "name": block.get("name", ""),
+                        "json": json.dumps(initial) if initial else ""}
+            elif event_type == "content_block_delta":
                 delta = event.get("delta") or {}
                 if delta.get("type") == "text_delta":
-                    yield delta.get("text", "")
+                    yield "text", delta.get("text", "")
+                elif delta.get("type") == "input_json_delta":
+                    entry = anthropic_blocks.get(event.get("index", 0))
+                    if entry is not None:
+                        if entry["json"] == "{}":
+                            entry["json"] = ""
+                        entry["json"] += delta.get("partial_json", "")
+            elif event_type == "content_block_stop":
+                entry = anthropic_blocks.pop(event.get("index", 0), None)
+                if entry is not None and entry["name"]:
+                    yield "tool_call", anthropic_call(entry)
             elif event_type == "message_delta":
                 stop = (event.get("delta") or {}).get("stop_reason")
                 if stop == "max_tokens":
-                    yield "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
                 elif stop == "refusal":
-                    yield "\n\n_[Le modèle a refusé de poursuivre cette réponse.]_"
+                    yield "text", "\n\n_[Le modèle a refusé de poursuivre cette réponse.]_"
             elif event_type == "message_stop":
-                return
+                break
 
         elif api == "google":
             for candidate in event.get("candidates") or []:
                 parts = (candidate.get("content") or {}).get("parts") or []
                 for part in parts:
                     if part.get("text") and not part.get("thought"):
-                        yield part["text"]
+                        yield "text", part["text"]
+                    call = _google_call(part, emitted)
+                    if call is not None:
+                        emitted += 1
+                        yield "tool_call", call
                 if candidate.get("finishReason") == "MAX_TOKENS":
-                    yield "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
 
         else:
             for choice in event.get("choices") or []:
                 delta = choice.get("delta") or {}
                 content = delta.get("content")
                 if content:
-                    yield content
+                    yield "text", content
+                for item in delta.get("tool_calls") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    index = item.get("index", len(openai_calls))
+                    entry = openai_calls.setdefault(
+                        index, {"id": "", "name": "", "arguments": ""})
+                    if item.get("id"):
+                        entry["id"] = str(item["id"])
+                    function = item.get("function") or {}
+                    if function.get("name") and not entry["name"]:
+                        entry["name"] = function["name"]
+                    arguments = function.get("arguments")
+                    if isinstance(arguments, dict):
+                        entry["arguments"] = json.dumps(arguments)
+                    elif arguments:
+                        entry["arguments"] += arguments
                 if choice.get("finish_reason") == "length":
-                    yield "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+
+    for call in flush_openai():
+        yield "tool_call", call
+    for entry in anthropic_blocks.values():  # Flux interrompu avant la fin d'un bloc
+        if entry["name"]:
+            yield "tool_call", anthropic_call(entry)
 
 
 def _error_text(data):
@@ -687,6 +1038,28 @@ class LLMClient:
         Raises:
             LLMError, LLMCancelled
         """
+        result = self.chat_turn(messages, stream=stream, on_delta=on_delta,
+                                should_cancel=should_cancel)
+        if not result.text.strip():
+            raise LLMError("La réponse du modèle est vide.")
+        return result.text
+
+    def chat_turn(self, messages, tools=None, stream=False, on_delta=None,
+                  should_cancel=None):
+        """
+        Effectuer un tour de conversation, avec outils éventuels.
+
+        Args:
+            messages: Historique (voir ``build_request``), y compris les appels
+                d'outils et leurs résultats des tours précédents.
+            tools: Définitions d'outils proposées au modèle.
+
+        Returns:
+            ChatResult : texte (éventuellement vide) et appels d'outils demandés.
+
+        Raises:
+            LLMError, LLMCancelled
+        """
         self.check_config()
         should_cancel = should_cancel or (lambda: False)
         config = self.config
@@ -695,7 +1068,8 @@ class LLMClient:
             if should_cancel():
                 raise LLMCancelled()
             try:
-                return self._chat_once(config, messages, stream, on_delta, should_cancel)
+                return self._chat_once(config, messages, stream, on_delta, should_cancel,
+                                       tools)
             except LLMError as error:
                 # Chaque ajustement active un indicateur : pas de boucle infinie possible
                 adjusted = _adjust_for_rejected_parameter(config, error)
@@ -714,8 +1088,8 @@ class LLMClient:
                         raise LLMCancelled()
                     time.sleep(0.1)
 
-    def _chat_once(self, config, messages, stream, on_delta, should_cancel):
-        request = build_request(config, messages, stream=stream)
+    def _chat_once(self, config, messages, stream, on_delta, should_cancel, tools=None):
+        request = build_request(config, messages, stream=stream, tools=tools)
         try:
             response = self.session.post(
                 request["url"],
@@ -765,15 +1139,18 @@ class LLMClient:
                 except ValueError:
                     raise LLMError("Réponse JSON invalide de l'API.",
                                    details=redact_secrets(text[:500], secrets))
-                return extract_text(config.api, data)
+                return extract_result(config.api, data)
 
             chunks = []
+            calls = []
             try:
-                for piece in iter_stream_text(
+                for kind, piece in iter_stream_events(
                         config.api, _iter_lines_limited(response, MAX_RESPONSE_BYTES)):
                     if should_cancel():
                         raise LLMCancelled()
-                    if piece:
+                    if kind == "tool_call":
+                        calls.append(piece)
+                    elif piece:
                         chunks.append(piece)
                         if on_delta:
                             on_delta(piece)
@@ -787,9 +1164,9 @@ class LLMClient:
                                    + redact_secrets(exc, secrets), status=-1)
                 chunks.append("\n\n_[Flux interrompu : réponse incomplète.]_")
             text = "".join(chunks).strip()
-            if not text:
+            if not text and not calls:
                 raise LLMError("La réponse du modèle est vide.")
-            return text
+            return ChatResult(text, calls)
 
     def list_models(self):
         """

@@ -14,6 +14,8 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 - **💡 Suggestions** : demandes prêtes à l'emploi (résumer le projet, vérifier les géométries, proposer une symbologie, écrire une expression...)
 - **🌐 Multi-fournisseurs** : OpenAI, Mistral AI, Anthropic (Claude), Google (Gemini), OpenRouter, **Ollama** et **LM Studio** (modèles locaux), ou tout service compatible OpenAI
 - **📑 Conversations multiples** en onglets, titres automatiques, sauvegarde automatique, export Markdown/JSON et import
+- **🧰 Outils QGIS pour l'IA** : l'IA consulte les couches, champs et statistiques, vérifie ses expressions, cherche et lance des algorithmes, sélectionne, zoome, crée des champs virtuels, style et étiquette les couches en appelant directement les outils du plugin (« function calling »), les modifications étant confirmées par l'utilisateur
+- **ε Assistant d'expressions et de symbologie** : décrivez une sélection, un champ calculé, des étiquettes ou un style en langage naturel ; la proposition est vérifiée sur la couche, corrigée automatiquement si besoin, puis appliquée (style annulable)
 - **🔧 Outils de traitement** : recherche dans les algorithmes disponibles avec leurs identifiants (`native:buffer`...)
 - **🇫🇷 Interface en français**
 
@@ -81,6 +83,31 @@ Demandez une action, par exemple : *« Crée un tampon de 100 m autour de la cou
 
 Le code dispose des variables `iface`, `project`, `canvas`, `processing` et des classes de `qgis.core`.
 
+### Laisser l'IA utiliser les outils QGIS
+
+Lorsque l'option est activée (par défaut), l'IA peut appeler des outils au lieu d'écrire du code :
+
+| Catégorie | Outils | Confirmation |
+|-----------|--------|--------------|
+| Lecture | lister les couches, décrire une couche, statistiques d'un champ, lire des entités, vérifier une expression, chercher un algorithme, aide d'un algorithme | non |
+| Affichage | sélectionner par expression, zoomer sur une couche ou la sélection, annuler le dernier style | non |
+| Modification | exécuter un traitement, ajouter un champ virtuel, appliquer un style, étiqueter une couche | oui (désactivable, sauf si un traitement écrit un fichier) |
+
+Exemple : *« Sélectionne les communes de plus de 10 000 habitants puis colore-les selon leur densité »*. Chaque appel s'affiche en direct dans la réponse ; la liste des outils utilisés figure en bas du message. Les sorties des traitements sont des couches temporaires sauf demande contraire.
+
+Cette fonction nécessite un modèle compatible avec l'appel d'outils (la plupart des modèles récents ; pour Ollama, par exemple `qwen2.5` ou `llama3.1`).
+
+### Assistant d'expressions et de symbologie
+
+Bouton **ε** de l'assistant ou menu **Assistant IA > Assistant d'expressions et de symbologie…**
+
+1. Choisissez la couche et l'objectif : **sélectionner des entités**, **créer un champ calculé** (virtuel), **étiqueter** ou **symbologie**.
+2. Décrivez le résultat voulu, par exemple *« les routes de plus d'un kilomètre »* ou *« colorer selon la densité de population en 5 classes, du jaune au rouge »*, puis cliquez sur **Générer**.
+3. La proposition est vérifiée sur la couche (syntaxe, champs existants, évaluation sur les premières entités) ; en cas d'erreur, elle est renvoyée automatiquement à l'IA pour correction (2 fois au plus). L'aperçu indique le nombre d'entités correspondantes ou des exemples de valeurs.
+4. Modifiez si besoin l'expression ou le style JSON, **Vérifier**, puis **Appliquer**. **Annuler le dernier style** restaure la symbologie et les étiquettes précédentes.
+
+Seuls les noms et types des champs sont transmis à l'IA, ainsi que quelques valeurs distinctes si des *entités d'exemple* sont autorisées dans les paramètres.
+
 ### Gérer les conversations
 
 - **＋ Nouvelle conversation** : crée un onglet ; le titre est déduit de votre premier message
@@ -133,6 +160,9 @@ Le bouton **Récupérer la liste** affiche les modèles réellement disponibles 
 | Contexte et code | Liste des champs | Inclure les champs des couches vectorielles | activé |
 | Contexte et code | Entités d'exemple | Lignes de la couche active envoyées à l'IA | 0 |
 | Contexte et code | Couches décrites | Nombre maximal de couches décrites | 50 |
+| Contexte et code | Outils QGIS | L'IA appelle directement les outils du plugin | activé |
+| Contexte et code | Confirmation des outils | Avant les outils qui modifient le projet (toujours exigée si un traitement écrit un fichier) | activé |
+| Contexte et code | Appels d'outils successifs | Allers-retours maximum avec les outils pour une question | 10 |
 | Contexte et code | Exécution de code | Bouton « Exécuter » sous les blocs Python | activé |
 | Contexte et code | Confirmation | Afficher le code et demander confirmation (toujours exigée si une opération sensible est détectée) | activé |
 | Contexte et code | Délai maximal d'exécution | Interrompt le code exécuté au-delà de ce délai (0 = illimité) | 300 s |
@@ -169,13 +199,17 @@ pip install -r requirements-test.txt
 QT_QPA_PLATFORM=offscreen python -m pytest
 ```
 
-Ils couvrent le client multi-fournisseurs (requêtes, streaming, erreurs, nouvelles tentatives), les conversations, l'analyseur de projet, l'exécution de code et l'interface (widgets instanciés hors écran). GitHub Actions les exécute avant de construire le ZIP.
+Ils couvrent le client multi-fournisseurs (requêtes, streaming, appels d'outils, erreurs, nouvelles tentatives), les outils et les styles, les conversations, l'analyseur de projet, l'exécution de code et l'interface (widgets instanciés hors écran). GitHub Actions les exécute avant de construire le ZIP.
 
 Structure du plugin :
 
 | Module | Rôle |
 |--------|------|
-| `llm_client.py` | Client HTTP multi-fournisseurs (sans dépendance QGIS) |
+| `llm_client.py` | Client HTTP multi-fournisseurs, appels d'outils compris (sans dépendance QGIS) |
+| `ai_tools.py` | Outils QGIS appelables par l'IA (définitions, validation, exécution) |
+| `styling.py` | Spécifications de style : validation, application et annulation |
+| `expression_assistant.py` | Invites et analyse des réponses de l'assistant d'expressions (sans QGIS) |
+| `expression_dialog.py` | Fenêtre de l'assistant d'expressions et de symbologie |
 | `prompts.py` | Invite système et suggestions |
 | `code_runner.py` | Extraction, analyse et exécution des blocs de code |
 | `config.py` | Paramètres typés et valeurs par défaut |
@@ -212,6 +246,10 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 ## 📝 Historique des versions
 
 Voir [CHANGELOG.md](CHANGELOG.md).
+
+### Version 1.2.0 (2026-12-08)
+- Outils QGIS appelables par l'IA (tous fournisseurs, streaming compris), avec confirmation des modifications
+- Assistant d'expressions et de symbologie, avec vérification sur la couche et correction automatique
 
 ### Version 1.1.1 (2026-12-07)
 - Correctifs de sécurité : clé API chiffrée, redirections refusées, liens filtrés, détection renforcée des opérations sensibles, protection contre l'injection d'instructions par les données, import de conversations sécurisé, délai maximal d'exécution, taille des réponses limitée, secrets masqués dans le journal, conversations privées

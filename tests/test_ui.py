@@ -38,7 +38,8 @@ def iface():
 def widget(qapp, iface, fake_settings):
     from qgis_ai_assistant.main_dialog import AIAssistantWidget
     fake_settings.values.update({"provider": "openai", "api_key": "sk-test",
-                                 "model_id": "gpt-test", "confirm_code_execution": False})
+                                 "model_id": "gpt-test", "confirm_code_execution": False,
+                                 "enable_tools": False})
     w = AIAssistantWidget(iface, fake_settings)
     w.resize(600, 700)
     w.show()
