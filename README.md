@@ -44,8 +44,10 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 À chaque push ou pull request, GitHub Actions exécute les tests puis construit le ZIP installable du plugin. Pour le récupérer :
 
 1. Ouvrez l'onglet **Actions** du dépôt et sélectionnez la dernière exécution réussie de **Build QGIS plugin ZIP**
-2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>` : GitHub l'emballe dans un second ZIP, qui contient `Assistant_IA_QGIS_v<version>.zip`
-3. Installez ce fichier `Assistant_IA_QGIS_v<version>.zip` (celui qui contient directement le dossier `qgis_ai_assistant`) depuis le gestionnaire de plugins QGIS
+2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>` : le ZIP obtenu contient directement le dossier `qgis_ai_assistant`
+3. Installez ce ZIP tel quel depuis le gestionnaire de plugins QGIS (**Installer depuis un fichier ZIP**), sans le décompresser
+
+Le plus simple reste de télécharger le ZIP joint à une [release](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/releases).
 
 > **macOS** : ne recompressez pas le dossier avec le Finder (« Compresser »). Le Finder ajoute un dossier `__MACOSX` que QGIS tente de charger comme une extension (« Impossible de charger l'extension '__MACOSX/qgis_ai_assistant' »). Safari décompresse aussi les ZIP téléchargés par défaut : utilisez le fichier ZIP d'origine, ou recréez-le dans le Terminal avec `zip -r -X qgis_ai_assistant.zip qgis_ai_assistant -x '*.DS_Store'`.
 
