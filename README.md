@@ -44,8 +44,10 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 À chaque push ou pull request, GitHub Actions exécute les tests puis construit le ZIP installable du plugin. Pour le récupérer :
 
 1. Ouvrez l'onglet **Actions** du dépôt et sélectionnez la dernière exécution réussie de **Build QGIS plugin ZIP**
-2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>`
-3. Installez le fichier ZIP téléchargé depuis le gestionnaire de plugins QGIS
+2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>` : GitHub l'emballe dans un second ZIP, qui contient `Assistant_IA_QGIS_v<version>.zip`
+3. Installez ce fichier `Assistant_IA_QGIS_v<version>.zip` (celui qui contient directement le dossier `qgis_ai_assistant`) depuis le gestionnaire de plugins QGIS
+
+> **macOS** : ne recompressez pas le dossier avec le Finder (« Compresser »). Le Finder ajoute un dossier `__MACOSX` que QGIS tente de charger comme une extension (« Impossible de charger l'extension '__MACOSX/qgis_ai_assistant' »). Safari décompresse aussi les ZIP téléchargés par défaut : utilisez le fichier ZIP d'origine, ou recréez-le dans le Terminal avec `zip -r -X qgis_ai_assistant.zip qgis_ai_assistant -x '*.DS_Store'`.
 
 ## 🚀 Utilisation
 
@@ -242,6 +244,7 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 1. **Plugin non chargé**: Assurez-vous que le nom du dossier est exactement `qgis_ai_assistant`
 2. **Dépendances manquantes**: Vérifiez que toutes les bibliothèques Python requises sont disponibles
 3. **Problèmes de permissions**: Sur Linux/macOS, assurez-vous d'avoir les permissions de fichiers appropriées
+4. **« Impossible de charger l'extension '__MACOSX/qgis_ai_assistant' » (macOS)** : le ZIP a été recompressé par le Finder. Supprimez le dossier `__MACOSX` du dossier des extensions (`~/Library/Application Support/QGIS/QGIS4/profiles/default/python/plugins/`), puis réinstallez depuis un ZIP sans `__MACOSX` (voir [Télécharger le ZIP](#télécharger-le-zip-depuis-github-actions)). Le dossier `qgis_ai_assistant` installé à côté est, lui, correct.
 
 ## 📝 Historique des versions
 
