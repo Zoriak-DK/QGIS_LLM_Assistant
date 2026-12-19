@@ -295,3 +295,5 @@ Pour le support, veuillez :
 1. Consulter la page [Problèmes](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/issues) pour les problèmes connus
 2. Créer un nouveau problème si votre problème n'est pas déjà signalé
 3. Inclure autant de détails que possible (version de QGIS, fournisseur et modèle, étapes pour reproduire, messages du journal)
+
+Contact : [PyGisGeek@proton.me](mailto:PyGisGeek@proton.me)
