@@ -2,6 +2,12 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.2] - 2026-12-19
+
+### Modifié
+- Le plugin est déclaré **stable** (`experimental=False` dans les métadonnées).
+- Adresse de contact : PyGisGeek@proton.me.
+
 ## [1.2.1] - 2026-12-08
 
 ### Corrigé
