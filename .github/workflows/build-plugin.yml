@@ -68,6 +68,8 @@ jobs:
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Fichier exigé par plugins.qgis.org dans le dossier du plugin
+          cp LICENSE qgis_ai_assistant/LICENSE
           zip -r -X "Assistant_IA_QGIS_v${version}.zip" qgis_ai_assistant \
             -x '*/__pycache__/*' '*.pyc' '*/.DS_Store' '*.backup'
 
@@ -77,6 +79,7 @@ jobs:
           unzip -q "Assistant_IA_QGIS_v${version}.zip" -d package
           test -f package/qgis_ai_assistant/metadata.txt
           test -f package/qgis_ai_assistant/__init__.py
+          test -f package/qgis_ai_assistant/LICENSE
 
       # Artefact téléchargé par l'utilisateur : le ZIP obtenu s'installe directement
       # dans QGIS (Installer depuis un fichier ZIP), sans ZIP emballé dans un autre
