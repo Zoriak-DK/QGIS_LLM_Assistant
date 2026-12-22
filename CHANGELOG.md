@@ -2,6 +2,11 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.5] - 2026-12-22
+
+### Corrigé
+- Compatibilité Qt6 signalée par plugins.qgis.org : l'option « sans géométrie » des requêtes utilise l'énumération complète `Qgis.FeatureRequestFlag.NoGeometry` au lieu de l'ancienne forme `QgsFeatureRequest.NoGeometry`.
+
 ## [1.2.4] - 2026-12-22
 
 ### Modifié

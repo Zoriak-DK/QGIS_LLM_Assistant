@@ -259,11 +259,8 @@ def to_python(value, max_length=200):
 
 
 def _no_geometry_flag():
-    try:
-        from qgis.core import Qgis
-        return Qgis.FeatureRequestFlag.NoGeometry
-    except AttributeError:
-        return QgsFeatureRequest.NoGeometry
+    from qgis.core import Qgis
+    return Qgis.FeatureRequestFlag.NoGeometry
 
 
 def _request(limit=None, need_geometry=False, filter_expression=None, attributes=None,
