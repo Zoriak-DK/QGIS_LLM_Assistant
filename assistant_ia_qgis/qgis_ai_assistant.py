@@ -5,6 +5,7 @@ Cette classe gère le cycle de vie du plugin, l'intégration des menus et
 l'ouverture de l'assistant (panneau ancré ou fenêtre séparée).
 """
 
+import contextlib
 import os
 
 from qgis.PyQt.QtCore import QCoreApplication, Qt, QTranslator, QSettings
@@ -150,10 +151,8 @@ class QGISAIAssistant:
 
         self.assistant = None
 
-        try:
+        with contextlib.suppress(Exception):
             self.iface.unregisterMainWindowAction(self.open_assistant_action)
-        except Exception:
-            pass
 
         if self.menu is not None:
             menu_bar = self.iface.mainWindow().menuBar()

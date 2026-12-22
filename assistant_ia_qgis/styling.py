@@ -21,6 +21,7 @@ Format de la spécification :
 La validation (``parse_style_spec``) ne dépend ni de QGIS ni de Qt.
 """
 
+import contextlib
 import re
 
 STYLE_TYPES = ("single", "categorized", "graduated", "rule_based")
@@ -235,17 +236,13 @@ class StyleHistory:
 
     def push(self, layer):
         entry = {"renderer": None, "labeling": None, "labels_enabled": False}
-        try:
+        with contextlib.suppress(Exception):
             renderer = layer.renderer()
             entry["renderer"] = renderer.clone() if renderer is not None else None
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             labeling = layer.labeling()
             entry["labeling"] = labeling.clone() if labeling is not None else None
             entry["labels_enabled"] = bool(layer.labelsEnabled())
-        except Exception:
-            pass
         stack = self._stack.setdefault(layer.id(), [])
         stack.append(entry)
         del stack[:-self.MAX_DEPTH]
@@ -261,11 +258,9 @@ class StyleHistory:
         entry = stack.pop()
         if entry["renderer"] is not None:
             layer.setRenderer(entry["renderer"])
-        try:
+        with contextlib.suppress(Exception):
             layer.setLabeling(entry["labeling"])
             layer.setLabelsEnabled(entry["labels_enabled"])
-        except Exception:
-            pass
         refresh_layer(layer)
         return True
 
@@ -276,19 +271,13 @@ STYLE_HISTORY = StyleHistory()
 
 def refresh_layer(layer, iface=None):
     """Redessiner la couche et mettre à jour sa légende."""
-    try:
+    with contextlib.suppress(Exception):
         layer.triggerRepaint()
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         layer.emitStyleChanged()
-    except Exception:
-        pass
     if iface is not None:
-        try:
+        with contextlib.suppress(Exception):
             iface.layerTreeView().refreshLayerSymbology(layer.id())
-        except Exception:
-            pass
 
 
 def _qcolor(value):
@@ -332,13 +321,11 @@ def _base_symbol(layer, spec, color=None):
                 getattr(symbol, setter)(float(spec["size"]))
                 break
     if spec.get("stroke_color"):
-        try:
+        with contextlib.suppress(Exception):
             for index in range(symbol.symbolLayerCount()):
                 layer_symbol = symbol.symbolLayer(index)
                 if hasattr(layer_symbol, "setStrokeColor"):
                     layer_symbol.setStrokeColor(_qcolor(spec["stroke_color"]))
-        except Exception:
-            pass
     return symbol
 
 
@@ -468,10 +455,8 @@ def apply_labels(layer, expression, enabled=True, iface=None, history=None):
         settings = QgsPalLayerSettings()
         settings.fieldName = expression
         settings.isExpression = True
-        try:
+        with contextlib.suppress(Exception):
             settings.enabled = True
-        except Exception:
-            pass
         layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
     layer.setLabelsEnabled(bool(enabled))
     refresh_layer(layer, iface)

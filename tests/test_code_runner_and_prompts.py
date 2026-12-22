@@ -6,7 +6,7 @@ from assistant_ia_qgis.code_runner import (
 )
 import pytest
 
-from assistant_ia_qgis.config import AUTHCFG_SETTING, SECRET_PLACEHOLDER, PluginSettings
+from assistant_ia_qgis.config import AUTHCFG_SETTING, STORED_KEY_MARKER, PluginSettings
 from assistant_ia_qgis.prompts import (
     CODE_EXECUTION_PROMPT, LEGACY_DEFAULT_PROMPTS, build_system_prompt,
     execution_feedback_prompt,
@@ -138,7 +138,7 @@ def test_api_key_is_stored_encrypted(fake_settings, auth_manager):
     assert prefs.api_key_is_encrypted() and prefs.has_api_key()
     assert PluginSettings(fake_settings).api_key() == "sk-secret"
     assert prefs.llm_config().api_key == "sk-secret"
-    assert prefs.llm_config(with_secret=False).api_key == SECRET_PLACEHOLDER
+    assert prefs.llm_config(with_secret=False).api_key == STORED_KEY_MARKER
 
     # Mise à jour : même configuration d'authentification
     prefs.set_api_key("sk-nouvelle")

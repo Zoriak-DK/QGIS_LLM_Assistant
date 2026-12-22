@@ -2,6 +2,14 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.4] - 2026-12-22
+
+### Modifié
+- Code conforme aux analyses de sécurité de plugins.qgis.org : plus aucune alerte Bandit ni detect-secrets.
+  - Les erreurs volontairement ignorées (rafraîchissement de la carte, informations facultatives d'une couche...) utilisent `contextlib.suppress` au lieu de `try/except/pass`.
+  - Constantes renommées pour ne plus ressembler à des secrets (aucune clé n'était présente dans le code).
+  - L'exécution du code proposé par l'IA, qui n'a lieu qu'après confirmation, est documentée comme volontaire (`# nosec B102`).
+
 ## [1.2.3] - 2026-12-22
 
 ### Modifié

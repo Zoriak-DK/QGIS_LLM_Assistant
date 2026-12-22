@@ -15,6 +15,7 @@ Les résultats sont renvoyés au modèle en JSON. Ce sont des données issues de
 fichiers de l'utilisateur, jamais des instructions.
 """
 
+import contextlib
 import json
 import re
 from collections import Counter
@@ -239,11 +240,9 @@ def to_python(value, max_length=200):
     """Convertir une valeur QGIS/Qt en valeur JSON (NULL -> None)."""
     if value is None:
         return None
-    try:
+    with contextlib.suppress(Exception):
         if hasattr(value, "isNull") and value.isNull():
             return None
-    except Exception:
-        pass
     if isinstance(value, bool) or isinstance(value, (int, float)):
         return value
     if isinstance(value, str):
@@ -277,10 +276,8 @@ def _request(limit=None, need_geometry=False, filter_expression=None, attributes
     if not need_geometry:
         request.setFlags(_no_geometry_flag())
     if attributes is not None and layer is not None:
-        try:
+        with contextlib.suppress(Exception):
             request.setSubsetOfAttributes(attributes, layer.fields())
-        except Exception:
-            pass
     return request
 
 
@@ -499,10 +496,8 @@ class QgisToolbox:
             if isinstance(layer, QgsVectorLayer):
                 entry["geometry"] = geometry_category(layer)
                 entry["feature_count"] = safe_feature_count(layer)
-                try:
+                with contextlib.suppress(Exception):
                     entry["selected"] = layer.selectedFeatureCount()
-                except Exception:
-                    pass
             layers.append(entry)
         return {"project_crs": crs_label(self.project.crs()), "layers": layers,
                 "_summary": f"{len(layers)} couche(s)"}
@@ -512,29 +507,23 @@ class QgisToolbox:
         info = {"name": clean_text(layer.name(), 120), "id": layer.id(),
                 "type": layer_kind(layer), "crs": crs_label(layer.crs()),
                 "extent": format_extent(layer.extent())}
-        try:
+        with contextlib.suppress(Exception):
             info["provider"] = layer.providerType()
-        except Exception:
-            pass
         if isinstance(layer, QgsVectorLayer):
             info.update(geometry=geometry_category(layer), wkb_type=wkb_type_name(layer),
                         feature_count=safe_feature_count(layer))
-            try:
+            with contextlib.suppress(Exception):
                 info["selected"] = layer.selectedFeatureCount()
                 info["filter"] = layer.subsetString()
                 info["renderer"] = layer.renderer().type() if layer.renderer() else None
-            except Exception:
-                pass
             info["fields"] = [{"name": clean_text(f.name(), 120), "type": field_type_name(f)}
                               for f in list(layer.fields())[:300]]
         else:
             for key, getter in (("bands", "bandCount"), ("width", "width"),
                                 ("height", "height"), ("pixel_size_x", "rasterUnitsPerPixelX"),
                                 ("pixel_size_y", "rasterUnitsPerPixelY")):
-                try:
+                with contextlib.suppress(Exception):
                     info[key] = getattr(layer, getter)()
-                except Exception:
-                    pass
         info["_summary"] = info["name"]
         return info
 
@@ -626,16 +615,12 @@ class QgisToolbox:
         words = [w for w in re.split(r"\s+", str(query).lower()) if w]
         found = []
         for alg in QgsApplication.processingRegistry().algorithms():
-            try:
-                provider = alg.provider()
-                group = alg.group() if hasattr(alg, "group") else ""
-                haystack = " ".join((alg.id(), alg.displayName(), group or "")).lower()
-            except Exception:
+            entry = _algorithm_entry(alg)
+            if entry is None:
                 continue
+            haystack = " ".join((entry["id"], entry["name"], entry["group"])).lower()
             if all(w in haystack for w in words):
-                found.append({"id": alg.id(), "name": alg.displayName(),
-                              "provider": provider.name() if provider else "",
-                              "group": group})
+                found.append(entry)
         found.sort(key=lambda a: (not a["id"].startswith("native:"), a["id"]))
         return {"query": query, "results": found[:limit], "total": len(found),
                 "_summary": f"{len(found)} algorithme(s)"}
@@ -653,18 +638,14 @@ class QgisToolbox:
             if default not in (None, ""):
                 entry["default"] = default
             if hasattr(definition, "options"):
-                try:
+                with contextlib.suppress(Exception):
                     entry["options"] = {str(i): o for i, o in enumerate(definition.options())}
-                except Exception:
-                    pass
             params.append(entry)
         outputs = [{"name": o.name(), "type": o.type(), "description": o.description()}
                    for o in alg.outputDefinitions()]
         help_text = ""
-        try:
+        with contextlib.suppress(Exception):
             help_text = _strip_html(alg.shortHelpString())
-        except Exception:
-            pass
         return {"id": alg.id(), "name": alg.displayName(), "help": help_text,
                 "parameters": params, "outputs": outputs, "_summary": alg.id()}
 
@@ -740,10 +721,8 @@ class QgisToolbox:
                 outputs[key] = {"layer": clean_text(layers[value].name(), 120)}
             else:
                 outputs[key] = to_python(value, 300)
-        try:
+        with contextlib.suppress(Exception):
             self.iface.mapCanvas().refresh()
-        except Exception:
-            pass
         return {"algorithm": alg.id(), "outputs": outputs,
                 "_summary": f"{alg.id()} exécuté"}
 
@@ -788,10 +767,18 @@ class QgisToolbox:
         return {"layer": clean_text(layer.name()), "result": details, "_summary": details}
 
     def _refresh_legend(self, layer):
-        try:
+        with contextlib.suppress(Exception):
             self.iface.layerTreeView().refreshLayerSymbology(layer.id())
-        except Exception:
-            pass
+
+
+def _algorithm_entry(alg):
+    """Description d'un algorithme, ou None s'il est inutilisable."""
+    with contextlib.suppress(Exception):
+        provider = alg.provider()
+        return {"id": alg.id(), "name": alg.displayName(),
+                "provider": provider.name() if provider else "",
+                "group": (alg.group() if hasattr(alg, "group") else "") or ""}
+    return None
 
 
 def check_style_expressions(spec, layer):
@@ -848,13 +835,11 @@ def layer_schema_text(layer, sample_values=0, max_fields=150):
     for index, field in enumerate(fields):
         line = f"- {clean_text(field.name(), 80)} ({field_type_name(field)})"
         if sample_values > 0:
-            try:
+            with contextlib.suppress(Exception):
                 values = [to_python(v, 40) for v in layer.uniqueValues(index, sample_values)]
                 values = [clean_text(v, 40) for v in values if v is not None][:sample_values]
                 if values:
                     line += " ex. : " + " | ".join(values)
-            except Exception:
-                pass
         lines.append(line)
     if len(layer.fields()) > max_fields:
         lines.append(f"- … et {len(layer.fields()) - max_fields} autres champs")

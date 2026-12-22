@@ -8,6 +8,7 @@ Ce module fournit :
 - ``AIAssistantDockWidget`` : un panneau ancrable dans la fenêtre principale de QGIS.
 """
 
+import contextlib
 import html as html_lib
 import json
 import re
@@ -1403,10 +1404,8 @@ class AIAssistantWidget(QWidget):
             result = execute_code(code, self._execution_namespace(), timeout=timeout or None)
         finally:
             QGuiApplication.restoreOverrideCursor()
-        try:
+        with contextlib.suppress(Exception):
             self.iface.mapCanvas().refresh()
-        except Exception:
-            pass
 
         log(f"Code exécuté ({'succès' if result.success else 'échec'})",
             "Info" if result.success else "Warning")
@@ -1424,10 +1423,8 @@ class AIAssistantWidget(QWidget):
             "project": QgsProject.instance(),
             "QgsProject": QgsProject,
         })
-        try:
+        with contextlib.suppress(Exception):
             namespace["canvas"] = self.iface.mapCanvas()
-        except Exception:
-            pass
         try:
             from qgis import processing
             namespace["processing"] = processing

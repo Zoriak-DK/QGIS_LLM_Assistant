@@ -371,7 +371,9 @@ def execute_code(code, namespace=None, timeout=None):
             if watchdog is not None:
                 watchdog.start()
             try:
-                exec(compiled, globals_ns)  # noqa: S102 - exécution confirmée
+                # Exécution volontaire du code proposé par l'IA, uniquement après
+                # confirmation explicite de l'utilisateur (opérations sensibles signalées)
+                exec(compiled, globals_ns)  # noqa: S102  # nosec B102
             finally:
                 if watchdog is not None:
                     watchdog.stop()

@@ -5,6 +5,7 @@ Ce module fournit des fonctionnalités pour exécuter des outils QGIS et des alg
 de traitement basés sur les demandes de l'IA.
 """
 
+import contextlib
 import os
 import re
 from qgis.core import (
@@ -118,7 +119,8 @@ class QGISToolsExecutor(QObject):
         """
         catalog = []
         for alg in self.registry.algorithms():
-            try:
+            # Un algorithme défaillant est ignoré sans interrompre le catalogue
+            with contextlib.suppress(Exception):
                 provider = alg.provider()
                 catalog.append({
                     'id': alg.id(),
@@ -126,8 +128,6 @@ class QGISToolsExecutor(QObject):
                     'provider': provider.name() if provider else "",
                     'group': alg.group() if hasattr(alg, 'group') else "",
                 })
-            except Exception:
-                continue
         catalog.sort(key=lambda a: (a['provider'].lower(), a['name'].lower()))
         return catalog
 

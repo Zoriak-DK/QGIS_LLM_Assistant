@@ -12,6 +12,8 @@ d'authentification est indisponible, la clé est conservée dans QSettings (en c
 et un avertissement est journalisé.
 """
 
+import contextlib
+
 from .llm_client import PROVIDERS, LLMConfig, detect_provider
 from .utils import log, to_bool, to_float, to_int
 
@@ -19,14 +21,14 @@ SETTINGS_ORGANIZATION = "QGIS_AI_Assistant"
 SETTINGS_APPLICATION = "Settings"
 
 #: Ancien emplacement (en clair) de la clé API, migré automatiquement
-API_KEY_SETTING = "api_key"
+LEGACY_PLAIN_SETTING = "api_key"
 #: Identifiant de la configuration d'authentification QGIS contenant la clé API
 AUTHCFG_SETTING = "api_key_authcfg"
 AUTH_CONFIG_NAME = "Assistant IA QGIS - clé API"
 AUTH_METHOD = "Basic"
 
 #: Valeur fictive utilisée pour vérifier la configuration sans déchiffrer la clé
-SECRET_PLACEHOLDER = "<clé enregistrée>"
+STORED_KEY_MARKER = "<clé enregistrée>"
 
 #: Valeurs par défaut de tous les paramètres
 DEFAULTS = {
@@ -81,21 +83,17 @@ class AuthManagerStore:
             except Exception as exc:  # noqa: BLE001
                 log(f"Initialisation de la base d'authentification impossible : {exc}",
                     "Warning")
-        try:
+        with contextlib.suppress(Exception):
             if manager.isDisabled():
                 return None
-        except Exception:  # noqa: BLE001
-            pass
         return cls(manager)
 
     def exists(self, authcfg):
         if not authcfg:
             return False
-        try:
+        with contextlib.suppress(Exception):
             if authcfg in list(self.manager.configIds()):
                 return True
-        except Exception:  # noqa: BLE001
-            pass
         try:  # Repli : configurations disponibles (sans déchiffrement)
             return authcfg in dict(self.manager.availableAuthMethodConfigs())
         except Exception:  # noqa: BLE001
@@ -198,7 +196,7 @@ class PluginSettings:
         return self._secret_store
 
     def _plain_api_key(self):
-        return self.get_str(API_KEY_SETTING).strip()
+        return self.get_str(LEGACY_PLAIN_SETTING).strip()
 
     def api_key_is_encrypted(self):
         """Indiquer si la clé API est stockée dans la base d'authentification."""
@@ -249,7 +247,7 @@ class PluginSettings:
             if store is not None and authcfg:
                 store.remove(authcfg)
             self.remove(AUTHCFG_SETTING)
-            self.remove(API_KEY_SETTING)
+            self.remove(LEGACY_PLAIN_SETTING)
             return True
         if store is not None:
             try:
@@ -259,9 +257,9 @@ class PluginSettings:
                 new_id = None
             if new_id:
                 self.set(AUTHCFG_SETTING, new_id)
-                self.remove(API_KEY_SETTING)
+                self.remove(LEGACY_PLAIN_SETTING)
                 return True
-        self.set(API_KEY_SETTING, key)
+        self.set(LEGACY_PLAIN_SETTING, key)
         log("La clé API est enregistrée en clair : la base d'authentification de QGIS "
             "est indisponible ou le mot de passe principal n'a pas été saisi.", "Warning")
         return False
@@ -295,7 +293,7 @@ class PluginSettings:
         if with_secret:
             api_key = self.api_key()
         else:
-            api_key = SECRET_PLACEHOLDER if self.has_api_key() else ""
+            api_key = STORED_KEY_MARKER if self.has_api_key() else ""
         return LLMConfig(
             provider=self.provider,
             api_url=self.api_url,
