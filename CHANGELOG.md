@@ -8,6 +8,10 @@ Toutes les modifications notables du plugin Assistant IA QGIS seront documentée
 - Le plugin est déclaré **stable** (`experimental=False` dans les métadonnées).
 - Adresse de contact : PyGisGeek@proton.me.
 
+### Corrigé
+- Métadonnées conformes à plugins.qgis.org : liens déclarés avec les clés attendues (`homepage`, `tracker`, `repository`).
+- Texte de la licence GPL v3 ajouté au dépôt et au ZIP du plugin (fichier `LICENSE`, obligatoire sur plugins.qgis.org).
+
 ## [1.2.1] - 2026-12-08
 
 ### Corrigé
