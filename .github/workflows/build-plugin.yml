@@ -57,9 +57,9 @@ jobs:
       - name: Build plugin ZIP
         id: package
         run: |
-          version="$(sed -n 's/^version=//p' qgis_ai_assistant/metadata.txt | head -n 1)"
+          version="$(sed -n 's/^version=//p' assistant_ia_qgis/metadata.txt | head -n 1)"
           if [ -z "$version" ]; then
-            echo "Could not read plugin version from qgis_ai_assistant/metadata.txt" >&2
+            echo "Could not read plugin version from assistant_ia_qgis/metadata.txt" >&2
             exit 1
           fi
           if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z._-]+$'; then
@@ -69,17 +69,17 @@ jobs:
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           # Fichier exigé par plugins.qgis.org dans le dossier du plugin
-          cp LICENSE qgis_ai_assistant/LICENSE
-          zip -r -X "Assistant_IA_QGIS_v${version}.zip" qgis_ai_assistant \
+          cp LICENSE assistant_ia_qgis/LICENSE
+          zip -r -X "Assistant_IA_QGIS_v${version}.zip" assistant_ia_qgis \
             -x '*/__pycache__/*' '*.pyc' '*/.DS_Store' '*.backup'
 
           # Copie du dossier du plugin pour l'artefact installable : GitHub
-          # compresse lui-même l'artefact, dont la racine sera « qgis_ai_assistant/ »
+          # compresse lui-même l'artefact, dont la racine sera « assistant_ia_qgis/ »
           mkdir -p package
           unzip -q "Assistant_IA_QGIS_v${version}.zip" -d package
-          test -f package/qgis_ai_assistant/metadata.txt
-          test -f package/qgis_ai_assistant/__init__.py
-          test -f package/qgis_ai_assistant/LICENSE
+          test -f package/assistant_ia_qgis/metadata.txt
+          test -f package/assistant_ia_qgis/__init__.py
+          test -f package/assistant_ia_qgis/LICENSE
 
       # Artefact téléchargé par l'utilisateur : le ZIP obtenu s'installe directement
       # dans QGIS (Installer depuis un fichier ZIP), sans ZIP emballé dans un autre

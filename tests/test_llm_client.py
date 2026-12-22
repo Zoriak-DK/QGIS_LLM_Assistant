@@ -7,7 +7,7 @@ import threading
 import pytest
 import requests
 
-from qgis_ai_assistant.llm_client import (
+from assistant_ia_qgis.llm_client import (
     LLMCancelled, LLMClient, LLMConfig, LLMError, build_request, describe_http_error,
     detect_provider, extract_text, is_insecure_url, is_local_url, iter_stream_text,
     normalize_messages, parse_model_list,
@@ -419,7 +419,7 @@ def test_error_details_hide_secrets():
 
 
 def test_oversized_responses_are_refused(monkeypatch):
-    import qgis_ai_assistant.llm_client as llm
+    import assistant_ia_qgis.llm_client as llm
     monkeypatch.setattr(llm, "MAX_RESPONSE_BYTES", 400)
     big = {"choices": [{"message": {"content": "x" * 500}}]}
     client = LLMClient(config(), FakeSession([FakeResponse(200, big)]))
@@ -439,7 +439,7 @@ def test_oversized_responses_are_refused(monkeypatch):
 
 
 def test_redact_secrets():
-    from qgis_ai_assistant.security import redact_secrets
+    from assistant_ia_qgis.security import redact_secrets
     assert redact_secrets("clé sk-ant-api03-abcdefgh123") == "clé sk-***"
     assert "AIzaSy" not in redact_secrets("AIzaSyA1234567890abcdefghijk")
     assert redact_secrets("Authorization: Bearer abc.def.ghi123").endswith("***")

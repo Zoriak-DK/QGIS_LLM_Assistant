@@ -1,13 +1,13 @@
 """Tests de l'extraction/exécution de code, des invites et de la configuration."""
 
-from qgis_ai_assistant.code_runner import (
+from assistant_ia_qgis.code_runner import (
     check_syntax, execute_code, extract_code_blocks, extract_python_blocks,
     find_risky_operations,
 )
 import pytest
 
-from qgis_ai_assistant.config import AUTHCFG_SETTING, SECRET_PLACEHOLDER, PluginSettings
-from qgis_ai_assistant.prompts import (
+from assistant_ia_qgis.config import AUTHCFG_SETTING, SECRET_PLACEHOLDER, PluginSettings
+from assistant_ia_qgis.prompts import (
     CODE_EXECUTION_PROMPT, LEGACY_DEFAULT_PROMPTS, build_system_prompt,
     execution_feedback_prompt,
 )
@@ -211,7 +211,7 @@ def test_execution_timeout_interrupts_infinite_loop():
 
 def test_api_key_survives_lazy_auth_initialization(fake_settings, auth_manager):
     """QGIS 3.40+ : la base d'authentification n'est chargée qu'à la demande."""
-    from qgis_ai_assistant.config import PluginSettings
+    from assistant_ia_qgis.config import PluginSettings
     PluginSettings(fake_settings).set_api_key("sk-persistante")
     # Nouvelle session QGIS : base pas encore initialisée
     auth_manager.lazy, auth_manager.initialized = True, False

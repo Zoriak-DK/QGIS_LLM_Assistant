@@ -2,8 +2,8 @@
 
 import json
 
-from qgis_ai_assistant import conversation_manager as cm
-from qgis_ai_assistant.conversation_manager import Conversation, ConversationManager
+from assistant_ia_qgis import conversation_manager as cm
+from assistant_ia_qgis.conversation_manager import Conversation, ConversationManager
 
 
 def make_manager(tmp_path):
