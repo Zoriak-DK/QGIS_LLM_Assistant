@@ -509,10 +509,8 @@ class ProjectAnalyzer:
             request.setLimit(int(count))
             if hasattr(request, "setFlags"):
                 with contextlib.suppress(Exception):
-                    no_geometry = getattr(QgsFeatureRequest, "NoGeometry", None)
-                    if no_geometry is None:
-                        no_geometry = QgsFeatureRequest.Flag.NoGeometry
-                    request.setFlags(no_geometry)
+                    from qgis.core import Qgis
+                    request.setFlags(Qgis.FeatureRequestFlag.NoGeometry)
             rows = ["| " + " | ".join(headers) + " |",
                     "|" + "---|" * len(names)]
             for feature in layer.getFeatures(request):
