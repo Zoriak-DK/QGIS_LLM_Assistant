@@ -50,7 +50,7 @@ The plugin interface and the detailed documentation below are in French. License
 ### Méthode 2: Installation manuelle
 
 1. Fermez QGIS s'il est ouvert
-2. Copiez le dossier `qgis_ai_assistant` dans votre répertoire de plugins QGIS :
+2. Copiez le dossier `assistant_ia_qgis` dans votre répertoire de plugins QGIS :
    - **Windows**: `C:\Users\<VotreUtilisateur>\AppData\Roaming\QGIS\QGIS4\profiles\default\python\plugins\`
    - **Linux**: `~/.local/share/QGIS/QGIS4/profiles/default/python/plugins/`
    - **macOS**: `/Users/<VotreUtilisateur>/Library/Application Support/QGIS/QGIS4/profiles/default/python/plugins/`
@@ -62,12 +62,12 @@ The plugin interface and the detailed documentation below are in French. License
 À chaque push ou pull request, GitHub Actions exécute les tests puis construit le ZIP installable du plugin. Pour le récupérer :
 
 1. Ouvrez l'onglet **Actions** du dépôt et sélectionnez la dernière exécution réussie de **Build QGIS plugin ZIP**
-2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>` : le ZIP obtenu contient directement le dossier `qgis_ai_assistant`
+2. Téléchargez l'artefact `Assistant_IA_QGIS_v<version>` : le ZIP obtenu contient directement le dossier `assistant_ia_qgis`
 3. Installez ce ZIP tel quel depuis le gestionnaire de plugins QGIS (**Installer depuis un fichier ZIP**), sans le décompresser
 
 Le plus simple reste de télécharger le ZIP joint à une [release](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/releases).
 
-> **macOS** : ne recompressez pas le dossier avec le Finder (« Compresser »). Le Finder ajoute un dossier `__MACOSX` que QGIS tente de charger comme une extension (« Impossible de charger l'extension '__MACOSX/qgis_ai_assistant' »). Safari décompresse aussi les ZIP téléchargés par défaut : utilisez le fichier ZIP d'origine, ou recréez-le dans le Terminal avec `zip -r -X qgis_ai_assistant.zip qgis_ai_assistant -x '*.DS_Store'`.
+> **macOS** : ne recompressez pas le dossier avec le Finder (« Compresser »). Le Finder ajoute un dossier `__MACOSX` que QGIS tente de charger comme une extension (« Impossible de charger l'extension '__MACOSX/assistant_ia_qgis' »). Safari décompresse aussi les ZIP téléchargés par défaut : utilisez le fichier ZIP d'origine, ou recréez-le dans le Terminal avec `zip -r -X assistant_ia_qgis.zip assistant_ia_qgis -x '*.DS_Store'`.
 
 ## 🚀 Utilisation
 
@@ -261,10 +261,10 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 
 ### Problèmes de plugin
 
-1. **Plugin non chargé**: Assurez-vous que le nom du dossier est exactement `qgis_ai_assistant`
+1. **Plugin non chargé**: Assurez-vous que le nom du dossier est exactement `assistant_ia_qgis`
 2. **Dépendances manquantes**: Vérifiez que toutes les bibliothèques Python requises sont disponibles
 3. **Problèmes de permissions**: Sur Linux/macOS, assurez-vous d'avoir les permissions de fichiers appropriées
-4. **« Impossible de charger l'extension '__MACOSX/qgis_ai_assistant' » (macOS)** : le ZIP a été recompressé par le Finder. Supprimez le dossier `__MACOSX` du dossier des extensions (`~/Library/Application Support/QGIS/QGIS4/profiles/default/python/plugins/`), puis réinstallez depuis un ZIP sans `__MACOSX` (voir [Télécharger le ZIP](#télécharger-le-zip-depuis-github-actions)). Le dossier `qgis_ai_assistant` installé à côté est, lui, correct.
+4. **« Impossible de charger l'extension '__MACOSX/assistant_ia_qgis' » (macOS)** : le ZIP a été recompressé par le Finder. Supprimez le dossier `__MACOSX` du dossier des extensions (`~/Library/Application Support/QGIS/QGIS4/profiles/default/python/plugins/`), puis réinstallez depuis un ZIP sans `__MACOSX` (voir [Télécharger le ZIP](#télécharger-le-zip-depuis-github-actions)). Le dossier `assistant_ia_qgis` installé à côté est, lui, correct.
 
 ## 📝 Historique des versions
 

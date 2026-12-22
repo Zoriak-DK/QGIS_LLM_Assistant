@@ -6,15 +6,15 @@ import time
 import pytest
 import qgis
 
-from qgis_ai_assistant.expression_assistant import (
+from assistant_ia_qgis.expression_assistant import (
     AssistantReplyError, build_system_prompt as expression_system_prompt, extract_json_object,
     parse_reply, sanitize_field_name,
 )
-from qgis_ai_assistant.llm_client import (
+from assistant_ia_qgis.llm_client import (
     ChatResult, LLMClient, LLMConfig, ToolCall, build_request, extract_result,
     iter_stream_events, normalize_messages,
 )
-from qgis_ai_assistant.styling import StyleSpecError, describe_style_spec, parse_style_spec
+from assistant_ia_qgis.styling import StyleSpecError, describe_style_spec, parse_style_spec
 
 TOOLS = [{"name": "list_layers", "description": "Lister les couches",
           "parameters": {"type": "object", "properties": {}}}]
@@ -307,7 +307,7 @@ def project():
 @stub_only
 def test_toolbox_read_tools(project):
     from unittest.mock import MagicMock
-    from qgis_ai_assistant.ai_tools import QgisToolbox
+    from assistant_ia_qgis.ai_tools import QgisToolbox
     toolbox = QgisToolbox(MagicMock())
     outcome = toolbox.execute(ToolCall("1", "list_layers"))
     assert not outcome.is_error
@@ -323,7 +323,7 @@ def test_toolbox_read_tools(project):
 @stub_only
 def test_toolbox_errors(project):
     from unittest.mock import MagicMock
-    from qgis_ai_assistant.ai_tools import QgisToolbox
+    from assistant_ia_qgis.ai_tools import QgisToolbox
     toolbox = QgisToolbox(MagicMock())
     outcome = toolbox.execute(ToolCall("1", "describe_layer", {"layer": "rivières"}))
     assert outcome.is_error and "routes" in outcome.content
@@ -334,7 +334,7 @@ def test_toolbox_errors(project):
 
 
 def test_confirmation_rules():
-    from qgis_ai_assistant.ai_tools import call_risks, needs_confirmation, tool_definitions
+    from assistant_ia_qgis.ai_tools import call_risks, needs_confirmation, tool_definitions
     read = ToolCall("1", "list_layers")
     edit = ToolCall("2", "apply_style", {"layer": "a", "style": {}})
     to_file = ToolCall("3", "run_algorithm", {"algorithm_id": "native:buffer", "parameters": {
@@ -367,7 +367,7 @@ def wait_until(app, condition, timeout=5.0):
 def tool_widget(qapp, fake_settings, project):
     from unittest.mock import MagicMock
     from qgis.PyQt.QtWidgets import QMainWindow
-    from qgis_ai_assistant.main_dialog import AIAssistantWidget
+    from assistant_ia_qgis.main_dialog import AIAssistantWidget
     iface = MagicMock()
     iface.activeLayer.return_value = None
     window = QMainWindow()
@@ -409,7 +409,7 @@ def test_chat_runs_tools_and_reports_them(qapp, tool_widget, monkeypatch):
 
 @stub_only
 def test_refused_tool_is_reported_to_model(qapp, tool_widget, monkeypatch):
-    from qgis_ai_assistant import main_dialog
+    from assistant_ia_qgis import main_dialog
     seen = []
 
     def fake_turn(self, messages, tools=None, stream=False, on_delta=None,
@@ -443,7 +443,7 @@ def test_tool_rounds_are_limited(qapp, tool_widget, monkeypatch):
 
 @stub_only
 def test_expression_assistant_fixes_then_previews(qapp, tool_widget, monkeypatch):
-    from qgis_ai_assistant import expression_dialog
+    from assistant_ia_qgis import expression_dialog
     replies = iter([
         '```json\n{"expression": "\\"lng\\" > 1000", "explanation": "x"}\n```',
         '```json\n{"expression": "\\"longueur\\" > 1000", "explanation": "Routes longues."}\n```',

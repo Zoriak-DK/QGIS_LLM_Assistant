@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 import qgis
 
-from qgis_ai_assistant.project_analyzer import ProjectAnalyzer
+from assistant_ia_qgis.project_analyzer import ProjectAnalyzer
 
 pytestmark = pytest.mark.skipif(not getattr(qgis, "IS_STUB", False),
                                 reason="utilise les doublures du module qgis factice")

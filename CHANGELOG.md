@@ -2,6 +2,11 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.2.3] - 2026-12-22
+
+### Modifié
+- Le dossier du plugin s'appelle désormais `assistant_ia_qgis` : l'ancien nom, `qgis_ai_assistant`, est déjà utilisé par un autre plugin sur plugins.qgis.org. **Désinstallez la version précédente avant d'installer celle-ci**, sinon les deux apparaissent dans QGIS. Les réglages, la clé API et les conversations sont conservés.
+
 ## [1.2.2] - 2026-12-19
 
 ### Modifié

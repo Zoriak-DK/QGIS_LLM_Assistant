@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 import qgis
 
-from qgis_ai_assistant.llm_client import LLMCancelled, LLMClient
+from assistant_ia_qgis.llm_client import LLMCancelled, LLMClient
 
 pytestmark = pytest.mark.skipif(not getattr(qgis, "IS_STUB", False),
                                 reason="utilise les doublures du module qgis factice")
@@ -36,7 +36,7 @@ def iface():
 
 @pytest.fixture
 def widget(qapp, iface, fake_settings):
-    from qgis_ai_assistant.main_dialog import AIAssistantWidget
+    from assistant_ia_qgis.main_dialog import AIAssistantWidget
     fake_settings.values.update({"provider": "openai", "api_key": "sk-test",
                                  "model_id": "gpt-test", "confirm_code_execution": False,
                                  "enable_tools": False})
@@ -165,7 +165,7 @@ def test_project_analysis_and_tools(qapp, widget, monkeypatch):
 
 
 def test_settings_dialog_save(qapp, iface, fake_settings):
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     dialog = AISettingsDialog(iface, fake_settings)
     saved = []
     dialog.settings_saved.connect(lambda: saved.append(True))
@@ -183,7 +183,7 @@ def test_settings_dialog_save(qapp, iface, fake_settings):
 
 
 def test_settings_dialog_test_connection_does_not_save(qapp, iface, fake_settings, monkeypatch):
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     monkeypatch.setattr(LLMClient, "chat", lambda self, *a, **k: "OK")
     dialog = AISettingsDialog(iface, fake_settings)
     dialog.api_key_input.setText("sk-nouvelle")
@@ -193,7 +193,7 @@ def test_settings_dialog_test_connection_does_not_save(qapp, iface, fake_setting
 
 
 def test_plugin_lifecycle(qapp, iface, fake_settings, monkeypatch):
-    import qgis_ai_assistant.qgis_ai_assistant as plugin_module
+    import assistant_ia_qgis.qgis_ai_assistant as plugin_module
     monkeypatch.setattr(plugin_module, "create_settings", lambda: fake_settings)
     plugin = plugin_module.QGISAIAssistant(iface)
     plugin.initGui()
@@ -214,7 +214,7 @@ def test_plugin_lifecycle(qapp, iface, fake_settings, monkeypatch):
 
 def test_code_confirm_dialog_shows_risks_and_allows_editing(qapp):
     from qgis.PyQt.QtWidgets import QLabel
-    from qgis_ai_assistant.main_dialog import CodeConfirmDialog
+    from assistant_ia_qgis.main_dialog import CodeConfirmDialog
     dialog = CodeConfirmDialog("import os\nos.remove('a.shp')",
                                ["accès ou modification de fichiers"])
     texts = " ".join(label.text() for label in dialog.findChildren(QLabel))
@@ -224,7 +224,7 @@ def test_code_confirm_dialog_shows_risks_and_allows_editing(qapp):
 
 
 def test_markdown_rendering_wraps_code_blocks(qapp):
-    from qgis_ai_assistant.main_dialog import markdown_to_html
+    from assistant_ia_qgis.main_dialog import markdown_to_html
     html = markdown_to_html("Texte\n\n```python\nprint(1)\n```")
     assert "white-space:pre-wrap" in html
     assert "print(1)" in html
@@ -233,7 +233,7 @@ def test_markdown_rendering_wraps_code_blocks(qapp):
 # -- Sécurité ------------------------------------------------------------------
 
 def test_markdown_rendering_drops_images(qapp):
-    from qgis_ai_assistant.main_dialog import markdown_to_html, strip_images
+    from assistant_ia_qgis.main_dialog import markdown_to_html, strip_images
     html = markdown_to_html("Voir ![carte](file://serveur/partage/a.png) ici")
     assert "<img" not in html
     assert "[carte]" in html
@@ -243,7 +243,7 @@ def test_markdown_rendering_drops_images(qapp):
 def test_links_are_filtered_and_confirmed(qapp, monkeypatch):
     from qgis.PyQt.QtGui import QDesktopServices
     from qgis.PyQt.QtWidgets import QMessageBox
-    from qgis_ai_assistant import main_dialog
+    from assistant_ia_qgis import main_dialog
     opened, warnings = [], []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
@@ -271,14 +271,14 @@ def test_message_links_do_not_open_automatically(qapp, widget):
 
 
 def test_confirm_dialog_defaults_to_cancel(qapp):
-    from qgis_ai_assistant.main_dialog import CodeConfirmDialog
+    from assistant_ia_qgis.main_dialog import CodeConfirmDialog
     dialog = CodeConfirmDialog("print(1)", [])
     assert dialog.cancel_button.isDefault()
     assert not dialog.run_button.isDefault()
 
 
 def test_risky_code_always_requires_confirmation(qapp, widget, monkeypatch):
-    from qgis_ai_assistant import main_dialog
+    from assistant_ia_qgis import main_dialog
     shown = []
 
     def fake_exec(self):
@@ -315,8 +315,8 @@ def test_imported_code_cannot_be_run(qapp, widget, tmp_path):
 
 def test_settings_dialog_encrypts_key_and_warns_on_http(qapp, iface, fake_settings,
                                                          auth_manager):
-    from qgis_ai_assistant.config import AUTHCFG_SETTING
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.config import AUTHCFG_SETTING
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     dialog = AISettingsDialog(iface, fake_settings)
     dialog.show()
     dialog.api_url_input.setText("http://api.example.com/v1")
@@ -337,7 +337,7 @@ def test_settings_dialog_encrypts_key_and_warns_on_http(qapp, iface, fake_settin
 def test_disabling_confirmation_asks_for_acknowledgement(qapp, iface, fake_settings,
                                                          monkeypatch):
     from qgis.PyQt.QtWidgets import QMessageBox
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     dialog = AISettingsDialog(iface, fake_settings)
     monkeypatch.setattr(QMessageBox, "warning",
                         lambda *a, **k: QMessageBox.StandardButton.No)
@@ -350,8 +350,8 @@ def test_disabling_confirmation_asks_for_acknowledgement(qapp, iface, fake_setti
 
 
 def test_unreadable_key_is_kept_when_saving(qapp, iface, fake_settings, auth_manager):
-    from qgis_ai_assistant.config import PluginSettings
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.config import PluginSettings
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     PluginSettings(fake_settings).set_api_key("sk-gardee")
     auth_manager.refuse = True  # mot de passe principal non saisi
     dialog = AISettingsDialog(iface, fake_settings)
@@ -363,13 +363,13 @@ def test_unreadable_key_is_kept_when_saving(qapp, iface, fake_settings, auth_man
 
 def test_log_masks_secrets(qapp):
     from qgis.core import QgsMessageLog
-    from qgis_ai_assistant.utils import log
+    from assistant_ia_qgis.utils import log
     log("Erreur : clé sk-proj-ABCDEFGH12345678 refusée", "Warning")
     assert "ABCDEFGH" not in QgsMessageLog.messages[-1][1]
 
 
 def test_settings_dialog_saves_execution_timeout(qapp, iface, fake_settings):
-    from qgis_ai_assistant.settings_dialog import AISettingsDialog
+    from assistant_ia_qgis.settings_dialog import AISettingsDialog
     dialog = AISettingsDialog(iface, fake_settings)
     assert dialog.timeout_exec_input.value() == 300
     dialog.timeout_exec_input.setValue(0)

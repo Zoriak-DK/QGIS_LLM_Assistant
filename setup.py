@@ -13,7 +13,7 @@ from setuptools import setup, find_packages
 
 # Métadonnées du plugin
 NAME = "Assistant IA QGIS"
-VERSION = "1.2.2"
+VERSION = "1.2.3"
 DESCRIPTION = "Un assistant IA pour QGIS qui peut analyser des projets, exécuter des outils et répondre aux questions des utilisateurs"
 AUTHOR = "Équipe Assistant IA QGIS"
 AUTHOR_EMAIL = "PyGisGeek@proton.me"
@@ -39,7 +39,7 @@ CLASSIFIERS = [
 
 # Données du package
 PACKAGE_DATA = {
-    "qgis_ai_assistant": [
+    "assistant_ia_qgis": [
         "metadata.txt",
         "icons/*.svg",
     ],
@@ -86,7 +86,7 @@ setup(
     zip_safe=False,
     entry_points={
         "qgis.plugins": [
-            f"{NAME.lower().replace(' ', '_')} = qgis_ai_assistant:classFactory",
+            f"{NAME.lower().replace(' ', '_')} = assistant_ia_qgis:classFactory",
         ],
     },
 )
