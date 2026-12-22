@@ -1,8 +1,26 @@
 # Assistant IA QGIS (pour QGIS 4.2+)
 
+*[English description](#english)*
+
 Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter des outils et répondre aux questions des utilisateurs.
 
 > **Note**: Ce plugin est conçu spécifiquement pour QGIS 4.2 et peut ne pas fonctionner avec les versions antérieures.
+
+## English
+
+**AI Assistant for QGIS** adds a chat panel to QGIS 4.2+ that connects your project to a language model. It knows your project context (layers, fields, CRS, selection), answers questions, and can act on the map with your approval.
+
+- **Many providers**: OpenAI, Mistral AI, Anthropic (Claude), Google (Gemini), OpenRouter, local models with Ollama or LM Studio, or any OpenAI-compatible service
+- **QGIS tools for the AI**: it inspects layers and statistics, checks expressions, finds and runs Processing algorithms, selects, zooms, adds virtual fields, styles and labels layers. By default, you confirm any change
+- **PyQGIS code execution**: run the code suggested by the AI from the chat, after reviewing it
+- **Expression and symbology assistant**: describe a selection, a calculated field, labels or a style in plain language; the result is checked against the layer before you apply it
+- **Conversations**: streaming replies, multiple tabs, automatic saving, Markdown/JSON export
+
+**Installation**: download the ZIP from the [releases page](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/releases), then in QGIS open **Plugins > Manage and Install Plugins > Install from ZIP**. Set your provider and API key in the plugin settings (no key is needed for Ollama or LM Studio).
+
+**Privacy**: your messages and, if enabled, the project description are sent to the provider you choose. Use a local model for sensitive data. API keys are encrypted in the QGIS authentication database when it is available.
+
+The plugin interface and the detailed documentation below are in French. License: GPL v3 or later.
 
 ## 🌟 Fonctionnalités
 
