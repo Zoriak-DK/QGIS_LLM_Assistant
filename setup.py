@@ -13,7 +13,7 @@ from setuptools import setup, find_packages
 
 # Métadonnées du plugin
 NAME = "Assistant IA QGIS"
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 DESCRIPTION = "Un assistant IA pour QGIS qui peut analyser des projets, exécuter des outils et répondre aux questions des utilisateurs"
 AUTHOR = "Équipe Assistant IA QGIS"
 AUTHOR_EMAIL = "PyGisGeek@proton.me"

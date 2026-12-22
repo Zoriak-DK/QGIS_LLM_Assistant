@@ -10,6 +10,7 @@ Les accès à l'API QGIS passent par des fonctions tolérantes compatibles avec
 QGIS 3.x et 4.x (les énumérations non qualifiées n'existent plus en QGIS 4).
 """
 
+import contextlib
 import os
 import re
 
@@ -82,12 +83,10 @@ def wkb_type_name(layer):
 def field_type_name(field):
     """Nom lisible du type d'un champ."""
     for getter in ("friendlyTypeString", "typeName"):
-        try:
+        with contextlib.suppress(Exception):
             value = getattr(field, getter)()
             if value:
                 return str(value)
-        except Exception:
-            continue
     return "inconnu"
 
 
@@ -211,21 +210,17 @@ class ProjectAnalyzer:
     def _ordered_layers(self):
         """Couches dans l'ordre de l'arbre des couches (puis les autres)."""
         layers = []
-        try:
+        with contextlib.suppress(Exception):
             root = self.project.layerTreeRoot()
             for node in root.findLayers():
                 layer = node.layer()
                 if layer is not None:
                     layers.append(layer)
-        except Exception:
-            pass
         known = {layer.id() for layer in layers}
-        try:
+        with contextlib.suppress(Exception):
             for layer in self.project.mapLayers().values():
                 if layer.id() not in known:
                     layers.append(layer)
-        except Exception:
-            pass
         return layers
 
     def _analyze_layers(self):
@@ -340,11 +335,9 @@ class ProjectAnalyzer:
             width, height = layer.width(), layer.height()
             layer_info['bands'] = band_count
             layer_info['dimensions'] = {'width': width, 'height': height}
-            try:
+            with contextlib.suppress(Exception):
                 layer_info['pixel_size'] = (layer.rasterUnitsPerPixelX(),
                                             layer.rasterUnitsPerPixelY())
-            except Exception:
-                pass
             layer_info['info'] = f"{width}x{height} px, {band_count} bande(s)"
         except Exception as e:
             log(f"Erreur lors de l'analyse de la couche raster {layer.name()}: {e}", "Warning")
@@ -433,20 +426,16 @@ class ProjectAnalyzer:
 
         canvas = self._canvas()
         if canvas is not None:
-            try:
+            with contextlib.suppress(Exception):
                 lines.append(f"- Emprise affichée : {format_extent(canvas.extent())} "
                              f"(échelle 1:{format_number(canvas.scale(), 0)})")
-            except Exception:
-                pass
 
         active = self._active_layer()
         if active is not None:
             active_desc = f"- Couche active : « {clean_text(active.name())} »"
             if isinstance(active, QgsVectorLayer):
-                try:
+                with contextlib.suppress(Exception):
                     active_desc += f", {active.selectedFeatureCount()} entité(s) sélectionnée(s)"
-                except Exception:
-                    pass
             lines.append(active_desc)
         else:
             lines.append("- Couche active : aucune")
@@ -498,7 +487,7 @@ class ProjectAnalyzer:
         line = ", ".join(parts)
 
         if include_fields and kind == "vector":
-            try:
+            with contextlib.suppress(Exception):
                 fields = list(layer.fields())
                 described = [f"{clean_text(f.name(), 60)} ({field_type_name(f)})"
                              for f in fields[:max_fields]]
@@ -506,8 +495,6 @@ class ProjectAnalyzer:
                     described.append(f"... +{len(fields) - max_fields}")
                 if described:
                     line += "\n  champs : " + ", ".join(described)
-            except Exception:
-                pass
         return line
 
     def _sample_features(self, layer, count):
@@ -521,13 +508,11 @@ class ProjectAnalyzer:
             request = QgsFeatureRequest()
             request.setLimit(int(count))
             if hasattr(request, "setFlags"):
-                try:
+                with contextlib.suppress(Exception):
                     no_geometry = getattr(QgsFeatureRequest, "NoGeometry", None)
                     if no_geometry is None:
                         no_geometry = QgsFeatureRequest.Flag.NoGeometry
                     request.setFlags(no_geometry)
-                except Exception:
-                    pass
             rows = ["| " + " | ".join(headers) + " |",
                     "|" + "---|" * len(names)]
             for feature in layer.getFeatures(request):

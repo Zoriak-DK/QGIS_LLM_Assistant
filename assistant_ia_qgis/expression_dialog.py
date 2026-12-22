@@ -9,6 +9,7 @@ l'IA pour correction. L'utilisateur peut modifier la proposition, la vérifier d
 nouveau, l'appliquer et annuler un style appliqué.
 """
 
+import contextlib
 import json
 from dataclasses import replace
 
@@ -393,10 +394,8 @@ class ExpressionAssistantDialog(QDialog):
     def undo_style(self):
         layer = self.current_layer()
         if layer is not None and STYLE_HISTORY.undo(layer):
-            try:
+            with contextlib.suppress(Exception):
                 self.iface.layerTreeView().refreshLayerSymbology(layer.id())
-            except Exception:
-                pass
             self.status_label.setText(self.tr("Style précédent restauré."))
         self._update_undo_button()
 

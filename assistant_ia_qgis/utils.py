@@ -7,6 +7,8 @@ Ce module regroupe :
 - des aides de compatibilité entre QGIS 3.x (PyQt5) et QGIS 4.x (PyQt6).
 """
 
+import contextlib
+
 LOG_TAG = "Assistant IA"
 
 
@@ -28,7 +30,8 @@ def log(message, level="Info"):
         message: Texte à journaliser.
         level: "Info", "Warning", "Critical" ou "Success".
     """
-    try:
+    # La journalisation ne doit jamais interrompre le plugin
+    with contextlib.suppress(Exception):
         from qgis.core import QgsMessageLog
         from .security import redact_secrets
         text = redact_secrets(message)  # Jamais de clé API dans le journal
@@ -37,9 +40,6 @@ def log(message, level="Info"):
             QgsMessageLog.logMessage(text, LOG_TAG)
         else:
             QgsMessageLog.logMessage(text, LOG_TAG, qgis_level)
-    except Exception:
-        # La journalisation ne doit jamais interrompre le plugin
-        pass
 
 
 def to_bool(value, default=False):
