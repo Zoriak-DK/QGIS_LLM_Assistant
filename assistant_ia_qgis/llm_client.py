@@ -312,7 +312,9 @@ def normalize_messages(messages):
     - ne garde les résultats d'outils que s'ils répondent à un appel du message
       « assistant » qui les précède (et retire les appels restés sans réponse) ;
     - supprime les messages en tête jusqu'au premier message « user » (la
-      conversation doit commencer par l'utilisateur pour Anthropic et Gemini).
+      conversation doit commencer par l'utilisateur pour Anthropic et Gemini) ;
+    - conserve les images (clé ``images`` : liste de {"mime", "data" en base64})
+      des messages « user ».
     """
     result = []
     pending = None  # (message assistant, identifiants des appels sans réponse)
@@ -349,6 +351,7 @@ def normalize_messages(messages):
         close_pending()
         if role not in ("user", "assistant"):
             continue
+        images = _clean_images(message.get("images")) if role == "user" else []
         calls = []
         if role == "assistant":
             calls = [c for c in (ToolCall.coerce(v) for v in message.get("tool_calls") or [])
@@ -358,18 +361,68 @@ def normalize_messages(messages):
             result.append(entry)
             pending = (entry, {c.id for c in calls})
             continue
-        if not content:
+        if not content and not images:
             continue
         previous = result[-1] if result else None
         if previous is not None and previous["role"] == role and "tool_calls" not in previous:
-            previous["content"] += "\n\n" + content
+            previous["content"] = "\n\n".join(p for p in (previous["content"], content) if p)
+            if images:
+                previous.setdefault("images", []).extend(images)
         else:
-            result.append({"role": role, "content": content})
+            entry = {"role": role, "content": content}
+            if images:
+                entry["images"] = images
+            result.append(entry)
     close_pending()
 
     while result and result[0]["role"] != "user":
         result.pop(0)
     return result
+
+
+def _clean_images(images):
+    """Images valides d'un message : {"mime": "image/...", "data": base64}."""
+    result = []
+    for image in images or []:
+        if not isinstance(image, dict):
+            continue
+        mime = str(image.get("mime") or "")
+        data = image.get("data")
+        if mime.startswith("image/") and isinstance(data, str) and data:
+            result.append({"mime": mime, "data": data})
+    return result
+
+
+def has_images(messages):
+    """Vrai si un message de l'historique contient des images."""
+    return any(_clean_images(m.get("images")) for m in messages or [] if isinstance(m, dict))
+
+
+def _openai_user_content(m):
+    if not m.get("images"):
+        return m["content"]
+    parts = [{"type": "text", "text": m["content"]}] if m["content"] else []
+    parts += [{"type": "image_url",
+               "image_url": {"url": f"data:{img['mime']};base64,{img['data']}"}}
+              for img in m["images"]]
+    return parts
+
+
+def _anthropic_user_blocks(m):
+    blocks = [{"type": "image",
+               "source": {"type": "base64", "media_type": img["mime"], "data": img["data"]}}
+              for img in m.get("images") or []]
+    if m["content"]:
+        blocks.append({"type": "text", "text": m["content"]})
+    return blocks
+
+
+def _google_user_parts(m):
+    parts = [{"inlineData": {"mimeType": img["mime"], "data": img["data"]}}
+             for img in m.get("images") or []]
+    if m["content"]:
+        parts.append({"text": m["content"]})
+    return parts
 
 
 def _has_tool_turns(msgs):
@@ -392,6 +445,8 @@ def _openai_messages(msgs):
                                  "arguments": json.dumps(c.arguments or {}, ensure_ascii=False)},
                 } for c in m["tool_calls"]],
             })
+        elif m["role"] == "user":
+            out.append({"role": "user", "content": _openai_user_content(m)})
         else:
             out.append({"role": m["role"], "content": m["content"]})
     return out
@@ -399,7 +454,9 @@ def _openai_messages(msgs):
 
 def _anthropic_messages(msgs):
     if not _has_tool_turns(msgs):
-        return [{"role": m["role"], "content": m["content"]} for m in msgs]
+        return [{"role": m["role"],
+                 "content": _anthropic_user_blocks(m) if m.get("images") else m["content"]}
+                for m in msgs]
     out = []
 
     def add(role, blocks):
@@ -420,6 +477,8 @@ def _anthropic_messages(msgs):
             blocks += [{"type": "tool_use", "id": c.id, "name": c.name,
                         "input": c.arguments or {}} for c in m["tool_calls"]]
             add("assistant", blocks)
+        elif m["role"] == "user":
+            add("user", _anthropic_user_blocks(m))
         else:
             add(m["role"], [{"type": "text", "text": m["content"]}])
     return out
@@ -457,10 +516,11 @@ def _google_contents(msgs):
             add("model", parts)
         else:
             role = "model" if m["role"] == "assistant" else "user"
+            parts = _google_user_parts(m) if role == "user" else [{"text": m["content"]}]
             if _has_tool_turns(msgs):
-                add(role, [{"text": m["content"]}])
+                add(role, parts)
             else:
-                contents.append({"role": role, "parts": [{"text": m["content"]}]})
+                contents.append({"role": role, "parts": parts})
     return contents
 
 

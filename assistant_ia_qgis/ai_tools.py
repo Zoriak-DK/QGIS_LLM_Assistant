@@ -287,11 +287,11 @@ def find_layer(name_or_id, project=None, vector=False):
     layers = project.mapLayers()
     layer = layers.get(wanted)
     if layer is None:
-        matches = [l for l in layers.values() if l.name() == wanted] or \
-                  [l for l in layers.values() if l.name().lower() == wanted.lower()]
+        matches = [lyr for lyr in layers.values() if lyr.name() == wanted] or \
+                  [lyr for lyr in layers.values() if lyr.name().lower() == wanted.lower()]
         layer = matches[0] if matches else None
     if layer is None:
-        names = ", ".join(sorted(clean_text(l.name(), 60) for l in layers.values())[:40])
+        names = ", ".join(sorted(clean_text(lyr.name(), 60) for lyr in layers.values())[:40])
         raise ToolError(f"Couche « {clean_text(wanted, 80)} » introuvable. Couches "
                         f"disponibles : {names or 'aucune'}.")
     if vector and not isinstance(layer, QgsVectorLayer):

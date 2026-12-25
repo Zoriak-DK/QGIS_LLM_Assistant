@@ -11,6 +11,7 @@ Ce module fournit :
 import contextlib
 import html as html_lib
 import json
+import os
 import re
 import threading
 from datetime import datetime
@@ -24,6 +25,10 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import QgsProject
 
+from .attachments import (
+    IMAGE_EXTENSIONS, MAX_ATTACHMENTS, TEXT_EXTENSIONS, AttachmentError, attachment_label,
+    attachment_preview, image_from_qimage, load_file, strip_image_data, valid_attachments,
+)
 from .code_runner import check_syntax, execute_code, extract_python_blocks, \
     find_risky_operations
 from .config import PluginSettings
@@ -32,11 +37,12 @@ from .ai_tools import (
     EDIT, TOOLS_BY_NAME, QgisToolbox, ToolOutcome, call_risks, describe_call,
     needs_confirmation, tool_definitions,
 )
-from .llm_client import LLMCancelled, LLMClient, LLMError
+from .llm_client import LLMCancelled, LLMClient, LLMError, has_images
 from .project_analyzer import ProjectAnalyzer
 from .prompts import QUICK_PROMPTS, build_system_prompt, fix_request_prompt
 from .qgis_tools import QGISToolsExecutor
 from .utils import log, plugin_icon
+from .zone_capture import create_zone_tool, zone_attachments
 
 MESSAGE_STYLES = {
     # (fond, bordure, texte)
@@ -313,6 +319,10 @@ class ChatInput(QPlainTextEdit):
 
     submitted = pyqtSignal()
     history_up = pyqtSignal()
+    #: Image collée depuis le presse-papiers (QImage)
+    image_pasted = pyqtSignal(object)
+    #: Fichiers déposés ou collés (liste de chemins)
+    files_dropped = pyqtSignal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -332,6 +342,29 @@ class ChatInput(QPlainTextEdit):
             self.history_up.emit()
             return
         super().keyPressEvent(event)
+
+    @staticmethod
+    def _local_files(source):
+        if not source.hasUrls():
+            return []
+        return [url.toLocalFile() for url in source.urls() if url.isLocalFile()]
+
+    def canInsertFromMimeData(self, source):
+        if source.hasImage() or self._local_files(source):
+            return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        files = self._local_files(source)
+        if files:
+            self.files_dropped.emit(files)
+            return
+        # Une image seule (capture d'écran) ; un texte accompagné d'une image est collé
+        # comme du texte
+        if source.hasImage() and not source.hasText():
+            self.image_pasted.emit(source.imageData())
+            return
+        super().insertFromMimeData(source)
 
 
 class MessageBubble(QFrame):
@@ -368,6 +401,13 @@ class MessageBubble(QFrame):
         self.body.setMinimumWidth(50)
         self.body.setStyleSheet("background: transparent; border: none;")
         layout.addWidget(self.body)
+
+        self.attachments_label = QLabel()
+        self.attachments_label.setWordWrap(True)
+        self.attachments_label.setStyleSheet("color: #546e7a; font-size: 11px; "
+                                             "background: transparent; border: none;")
+        self.attachments_label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.attachments_label)
 
         self.actions_layout = QHBoxLayout()
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
@@ -413,6 +453,9 @@ class MessageBubble(QFrame):
         self.header.setText(f"{author} · {timestamp.strftime('%H:%M:%S')}")
 
         set_label_content(self.body, message.get("content"), message.get("format", "markdown"))
+        attachments = valid_attachments(message.get("meta")) if message.get("is_user") else []
+        self.attachments_label.setText("   ".join(attachment_label(a) for a in attachments))
+        self.attachments_label.setVisible(bool(attachments))
         self._rebuild_actions()
 
     def set_streaming_text(self, text):
@@ -789,6 +832,10 @@ class AIAssistantWidget(QWidget):
         self._sent_history = []
         self._tool_log = []
         self._expression_dialog = None
+        self._pending_attachments = []
+        self._zone_tool = None
+        self._previous_map_tool = None
+        self._request_has_images = False
 
         self._setup_ui()
         self._setup_connections()
@@ -861,8 +908,31 @@ class AIAssistantWidget(QWidget):
         options.addWidget(self.model_label)
         layout.addLayout(options)
 
+        # Pièces jointes en attente
+        self.attachments_bar = QWidget()
+        self.attachments_layout = QHBoxLayout(self.attachments_bar)
+        self.attachments_layout.setContentsMargins(0, 0, 0, 0)
+        self.attachments_layout.setSpacing(4)
+        self.attachments_bar.setVisible(False)
+        layout.addWidget(self.attachments_bar)
+
         # Saisie
         input_row = QHBoxLayout()
+        attach_column = QVBoxLayout()
+        attach_column.setSpacing(2)
+        self.attach_button = self._tool_button(None, self.tr(
+            "Joindre des fichiers (texte, CSV, GeoJSON, Python… ou images). Vous pouvez aussi "
+            "les déposer dans la zone de saisie, ou coller une image (Ctrl+V)."))
+        self.attach_button.setText("📎")
+        self.zone_button = self._tool_button(None, self.tr(
+            "Désigner une zone de la carte : tracez un rectangle, l'IA reçoit son emprise, "
+            "les entités qu'elle contient et une image de la zone (réglable dans les "
+            "paramètres)."))
+        self.zone_button.setText("⌖")
+        self.zone_button.setCheckable(True)
+        attach_column.addWidget(self.attach_button)
+        attach_column.addWidget(self.zone_button)
+        input_row.addLayout(attach_column)
         self.input_field = ChatInput()
         self.input_field.setPlaceholderText(self.tr(
             "Posez une question ou demandez une action… (Entrée pour envoyer, "
@@ -911,6 +981,10 @@ class AIAssistantWidget(QWidget):
         self.send_button.clicked.connect(self._on_send_clicked)
         self.input_field.submitted.connect(self._on_send_clicked)
         self.input_field.history_up.connect(self._recall_last_message)
+        self.input_field.image_pasted.connect(self._on_image_pasted)
+        self.input_field.files_dropped.connect(self.attach_files)
+        self.attach_button.clicked.connect(self._choose_files)
+        self.zone_button.clicked.connect(self._on_zone_button)
         self.analyze_button.clicked.connect(self._analyze_project)
         self.tools_button.clicked.connect(self._show_available_tools)
         self.expression_button.clicked.connect(self.open_expression_assistant)
@@ -961,7 +1035,8 @@ class AIAssistantWidget(QWidget):
             "<li>répondre à vos questions sur les SIG et QGIS.</li></ul>"
             "<p><i>Astuce : le menu <b>Suggestions</b> propose des demandes prêtes à "
             "l'emploi, et le bouton <b>ε</b> ouvre l'assistant d'expressions et de "
-            "symbologie.</i></p>")
+            "symbologie. Le bouton <b>⌖</b> désigne une zone de la carte et <b>📎</b> "
+            "joint des fichiers ou des images (glisser-déposer et Ctrl+V acceptés).</i></p>")
         try:
             # Sans déchiffrer la clé (évite de demander le mot de passe principal)
             LLMClient(self.prefs.llm_config(with_secret=False)).check_config()
@@ -1097,21 +1172,201 @@ class AIAssistantWidget(QWidget):
             self.stop_generation()
             return
         text = self.input_field.toPlainText().strip()
-        if not text:
+        attachments = list(self._pending_attachments)
+        if not text and not attachments:
             return
+        if not text:
+            text = self.tr("(voir les pièces jointes)")
         self.input_field.clear()
-        self.send_text(text)
+        self.send_text(text, attachments)
 
-    def send_text(self, text):
-        """Envoyer un message de l'utilisateur dans la conversation courante."""
+    def send_text(self, text, attachments=None):
+        """Envoyer un message de l'utilisateur (et ses pièces jointes)."""
         if self.is_busy() or not text.strip():
             return
         conv = self.conversation_manager.current_conversation
         if conv is None:
             conv = self.conversation_manager.create_conversation()
         self._sent_history.append(text)
-        self.conversation_manager.add_message(conv.id, text, is_user=True, fmt="plain")
+        meta = None
+        if attachments:
+            meta = {"attachments": list(attachments)}
+            if any(a.get("type") == "image" for a in attachments):
+                # Seules les images du dernier message sont conservées
+                for message in conv.messages:
+                    strip_image_data(message.get("meta"))
+            self.clear_attachments()
+        self.conversation_manager.add_message(conv.id, text, is_user=True, fmt="plain",
+                                              meta=meta)
         self._request_response(conv.id)
+
+    # -- Pièces jointes -------------------------------------------------------------
+
+    def add_attachments(self, attachments):
+        """Ajouter des pièces jointes au prochain message."""
+        for attachment in attachments:
+            if len(self._pending_attachments) >= MAX_ATTACHMENTS:
+                self.status_label.setText(self.tr(
+                    "{} pièces jointes au plus par message.").format(MAX_ATTACHMENTS))
+                break
+            self._pending_attachments.append(attachment)
+        self._refresh_attachments_bar()
+
+    def remove_attachment(self, index):
+        if 0 <= index < len(self._pending_attachments):
+            del self._pending_attachments[index]
+        self._refresh_attachments_bar()
+
+    def clear_attachments(self):
+        self._pending_attachments = []
+        self._refresh_attachments_bar()
+
+    def pending_attachments(self):
+        return list(self._pending_attachments)
+
+    def _refresh_attachments_bar(self):
+        while self.attachments_layout.count():
+            item = self.attachments_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        for index, attachment in enumerate(self._pending_attachments):
+            chip = QToolButton()
+            chip.setText(attachment_label(attachment) + "  ✕")
+            chip.setToolTip(self.tr("Contenu envoyé à l'IA (cliquer pour retirer) :") +
+                            "\n\n" + attachment_preview(attachment))
+            chip.setStyleSheet("QToolButton { background: #eceff1; border: 1px solid #cfd8dc;"
+                               " border-radius: 8px; padding: 1px 6px; }")
+            chip.clicked.connect(lambda _=False, i=index: self.remove_attachment(i))
+            self.attachments_layout.addWidget(chip)
+        self.attachments_layout.addStretch()
+        self.attachments_bar.setVisible(bool(self._pending_attachments))
+
+    def _choose_files(self):
+        patterns = " ".join(f"*{ext}" for ext in sorted(TEXT_EXTENSIONS | IMAGE_EXTENSIONS))
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, self.tr("Joindre des fichiers"), "",
+            self.tr("Fichiers pris en charge ({});;Tous les fichiers (*)").format(patterns))
+        if paths:
+            self.attach_files(paths)
+
+    def attach_files(self, paths):
+        """Joindre des fichiers au prochain message (les erreurs sont signalées)."""
+        errors = []
+        loaded = []
+        for path in paths:
+            try:
+                loaded.append(load_file(path))
+            except AttachmentError as exc:
+                errors.append(f"{os.path.basename(path)} : {exc}")
+        self.add_attachments(loaded)
+        if errors:
+            QMessageBox.warning(self, self.tr("Pièces jointes"),
+                                self.tr("Certains fichiers n'ont pas été joints :") + "\n\n" +
+                                "\n".join(errors))
+        self.input_field.setFocus()
+
+    def _on_image_pasted(self, image):
+        from qgis.PyQt.QtGui import QImage
+        if not isinstance(image, QImage):
+            with contextlib.suppress(Exception):
+                image = QImage(image)
+        try:
+            name = self.tr("Image collée {}").format(datetime.now().strftime("%H:%M:%S"))
+            self.add_attachments([image_from_qimage(image, name, kind="clipboard")])
+        except (AttachmentError, TypeError) as exc:
+            self.status_label.setText(self.tr("Image non jointe : {}").format(exc))
+
+    # -- Zone de la carte -------------------------------------------------------------
+
+    def _map_canvas(self):
+        with contextlib.suppress(Exception):
+            return self.iface.mapCanvas()
+        return None
+
+    def _on_zone_button(self, checked):
+        if checked:
+            self.start_zone_capture()
+        else:
+            self._stop_zone_capture()
+
+    def start_zone_capture(self):
+        """Activer l'outil de carte qui permet de tracer la zone à désigner."""
+        canvas = self._map_canvas()
+        if canvas is None:
+            self.zone_button.setChecked(False)
+            return
+        try:
+            self._zone_tool = create_zone_tool(canvas, self._on_zone_drawn,
+                                               self._stop_zone_capture)
+            self._previous_map_tool = canvas.mapTool()
+            canvas.setMapTool(self._zone_tool)
+            self._zone_tool.deactivated.connect(self._on_zone_tool_deactivated)
+        except Exception as exc:  # noqa: BLE001
+            self.zone_button.setChecked(False)
+            self._zone_tool = None
+            self.status_label.setText(self.tr("Outil de zone indisponible : {}").format(exc))
+            return
+        self.zone_button.setChecked(True)
+        self.status_label.setText(self.tr(
+            "Tracez un rectangle sur la carte pour désigner la zone (Échap pour annuler)."))
+
+    def _stop_zone_capture(self):
+        canvas = self._map_canvas()
+        tool = self._zone_tool
+        self._zone_tool = None
+        if canvas is not None and tool is not None and canvas.mapTool() is tool:
+            previous = self._previous_map_tool
+            if previous is not None:
+                with contextlib.suppress(Exception):
+                    canvas.setMapTool(previous)
+            else:
+                canvas.unsetMapTool(tool)
+        self._previous_map_tool = None
+        self.zone_button.setChecked(False)
+        if self._active_request is None:
+            self.status_label.setText("")
+
+    def _on_zone_tool_deactivated(self):
+        # L'utilisateur a choisi un autre outil de carte
+        if self._zone_tool is not None:
+            self._zone_tool = None
+            self._previous_map_tool = None
+            self.zone_button.setChecked(False)
+            if self._active_request is None:
+                self.status_label.setText("")
+
+    def _on_zone_drawn(self, rect):
+        canvas = self._map_canvas()
+        self._stop_zone_capture()
+        if canvas is None or rect is None or rect.isEmpty() or rect.width() <= 0 \
+                or rect.height() <= 0:
+            self.status_label.setText(self.tr("Zone vide : tracez un rectangle."))
+            return
+        self.attach_zone(rect, canvas)
+
+    def attach_zone(self, rect, canvas=None):
+        """Joindre la zone ``rect`` (SCR de la carte) au prochain message."""
+        canvas = canvas or self._map_canvas()
+        try:
+            attachments = zone_attachments(canvas, rect,
+                                           include_image=self.prefs.get_bool(
+                                               "zone_include_image"))
+        except Exception as exc:  # noqa: BLE001
+            log(f"Impossible de décrire la zone : {exc}", "Warning")
+            self.status_label.setText(self.tr("Impossible de décrire la zone : {}").format(exc))
+            return
+        # Une seule zone à la fois : la nouvelle remplace la précédente
+        self._pending_attachments = [a for a in self._pending_attachments
+                                     if a.get("kind") != "zone"]
+        self.add_attachments(attachments)
+        if not self.input_field.toPlainText().strip():
+            self.input_field.setPlainText(self.tr("Dans la zone désignée, "))
+            cursor = self.input_field.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            self.input_field.setTextCursor(cursor)
+        self.input_field.setFocus()
+        self.status_label.setText(self.tr("Zone jointe au prochain message."))
 
     def _recall_last_message(self):
         if self._sent_history:
@@ -1175,6 +1430,7 @@ class AIAssistantWidget(QWidget):
         view = self._views.get(conv_id)
         self._live_bubble = view.add_streaming_bubble() if view else None
 
+        self._request_has_images = has_images(history)
         stream = self.prefs.get_bool("streaming")
         tools = tool_definitions() if self.prefs.get_bool("enable_tools") else None
         self._tool_log = []
@@ -1311,6 +1567,11 @@ class AIAssistantWidget(QWidget):
         if partial:
             self.conversation_manager.add_message(
                 conv_id, partial + "\n\n_[Réponse incomplète]_", is_user=False, fmt="markdown")
+        if self._request_has_images:
+            error = f"{error}\n\n" + self.tr(
+                "Ce message contient des images : le modèle choisi ne les accepte peut-être "
+                "pas. Retirez-les ou choisissez un modèle qui lit les images (GPT-4o, Claude, "
+                "Gemini, Pixtral, llava…).")
         self._add_error(conv_id, error, offer_settings=_is_config_error(error))
         log(f"Erreur de réponse IA : {error}", "Warning")
 
@@ -1603,6 +1864,8 @@ class AIAssistantWidget(QWidget):
 
     def shutdown(self):
         """Arrêter les traitements en cours et sauvegarder (fermeture / déchargement)."""
+        with contextlib.suppress(Exception):
+            self._stop_zone_capture()
         if self._active_worker is not None:
             self._active_worker.cancel()
         self._active_request = None

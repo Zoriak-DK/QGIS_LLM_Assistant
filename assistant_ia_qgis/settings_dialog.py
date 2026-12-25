@@ -253,6 +253,14 @@ class AISettingsDialog(QDialog):
         self.context_layers_input.setRange(1, 500)
         form.addRow(self.tr("Couches décrites (max.) :"), self.context_layers_input)
 
+        self.zone_image_checkbox = QCheckBox(self.tr(
+            "Joindre une image de la carte aux zones désignées"))
+        self.zone_image_checkbox.setToolTip(self.tr(
+            "Quand vous désignez une zone de la carte, une image de la zone est jointe au "
+            "message en plus de sa description (pour les modèles qui lisent les images). "
+            "Cette image est envoyée au fournisseur d'IA et consomme des jetons."))
+        form.addRow(self.zone_image_checkbox)
+
         separator = QLabel()
         form.addRow(separator)
 
@@ -398,6 +406,7 @@ class AISettingsDialog(QDialog):
         self.context_checkbox.setChecked(prefs.get_bool("include_project_context"))
         self.context_fields_checkbox.setChecked(prefs.get_bool("context_include_fields"))
         self.context_rows_input.setValue(prefs.get_int("context_sample_rows", 0, 50))
+        self.zone_image_checkbox.setChecked(prefs.get_bool("zone_include_image"))
         self.context_layers_input.setValue(prefs.get_int("context_max_layers", 1, 500))
         self.code_checkbox.setChecked(prefs.get_bool("enable_code_execution"))
         self.confirm_checkbox.setChecked(prefs.get_bool("confirm_code_execution"))
@@ -430,6 +439,7 @@ class AISettingsDialog(QDialog):
             "include_project_context": self.context_checkbox.isChecked(),
             "context_include_fields": self.context_fields_checkbox.isChecked(),
             "context_sample_rows": self.context_rows_input.value(),
+            "zone_include_image": self.zone_image_checkbox.isChecked(),
             "context_max_layers": self.context_layers_input.value(),
             "enable_code_execution": self.code_checkbox.isChecked(),
             "confirm_code_execution": self.confirm_checkbox.isChecked(),
@@ -466,6 +476,7 @@ class AISettingsDialog(QDialog):
         self.context_checkbox.setChecked(DEFAULTS["include_project_context"])
         self.context_fields_checkbox.setChecked(DEFAULTS["context_include_fields"])
         self.context_rows_input.setValue(DEFAULTS["context_sample_rows"])
+        self.zone_image_checkbox.setChecked(DEFAULTS["zone_include_image"])
         self.context_layers_input.setValue(DEFAULTS["context_max_layers"])
         self.code_checkbox.setChecked(DEFAULTS["enable_code_execution"])
         self.confirm_checkbox.setChecked(DEFAULTS["confirm_code_execution"])

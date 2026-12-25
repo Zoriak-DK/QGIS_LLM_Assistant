@@ -16,6 +16,8 @@ from datetime import datetime
 
 from qgis.PyQt.QtCore import QObject, pyqtSignal, QCoreApplication
 
+from .attachments import attachment_label, attachments_prompt, message_images, \
+    valid_attachments
 from .prompts import execution_feedback_prompt
 from .utils import log
 
@@ -145,10 +147,18 @@ class Conversation:
         Args:
             max_messages: Nombre maximal de messages récents (0 = illimité).
 
+        Les pièces jointes texte sont ajoutées au contenu des messages ; les images
+        ne sont envoyées (clé ``images``) qu'avec le dernier message qui en contient.
+
         Returns:
-            Liste de {"role", "content"}.
+            Liste de {"role", "content"} (et éventuellement "images").
         """
         history = []
+        last_with_images = None
+        for message in self.messages:
+            if message.get('kind', 'chat') == 'chat' and message.get('is_user') and \
+                    message_images(valid_attachments(message.get('meta'))):
+                last_with_images = message
         for message in self.messages:
             kind = message.get('kind', 'chat')
             if kind not in CONTEXT_KINDS:
@@ -160,7 +170,16 @@ class Conversation:
                                                     meta.get('success', True))
                 history.append({'role': 'user', 'content': content})
             else:
-                history.append({'role': message.get('role', 'assistant'), 'content': content})
+                entry = {'role': message.get('role', 'assistant'), 'content': content}
+                attachments = valid_attachments(message.get('meta')) \
+                    if message.get('is_user') else []
+                if attachments:
+                    send_images = message is last_with_images
+                    extra = attachments_prompt(attachments, include_images=send_images)
+                    entry['content'] = (content.strip() + "\n\n" + extra).strip()
+                    if send_images:
+                        entry['images'] = message_images(attachments)
+                history.append(entry)
         if max_messages and len(history) > max_messages:
             history = history[-max_messages:]
         return history
@@ -224,6 +243,11 @@ class Conversation:
             lines.append(f"### {author} — {stamp}")
             lines.append("")
             lines.append(msg.get('content') or '')
+            attachments = valid_attachments(msg.get('meta'))
+            if attachments:
+                lines.append("")
+                lines.append("_Pièces jointes : " +
+                             " ; ".join(attachment_label(a) for a in attachments) + "_")
             lines.append("")
         return "\n".join(lines)
 

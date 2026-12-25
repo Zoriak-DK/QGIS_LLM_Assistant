@@ -96,6 +96,18 @@ def _populate_core(core):
         def isEmpty(self):
             return self.width() <= 0 or self.height() <= 0
 
+        def intersects(self, other):
+            a, b = self._coords, other._coords
+            return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+        def contains_xy(self, x, y):
+            a = self._coords
+            return a[0] <= x <= a[2] and a[1] <= y <= a[3]
+
+        def asWktPolygon(self):
+            x0, y0, x1, y1 = self._coords
+            return (f"POLYGON(({x0} {y0}, {x1} {y0}, {x1} {y1}, {x0} {y1}, {x0} {y0}))")
+
         def combineExtentWith(self, other):
             a, b = self._coords, other._coords
             self._coords = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
@@ -113,6 +125,13 @@ def _populate_core(core):
 
         def description(self):
             return self._description
+
+        def __eq__(self, other):
+            return isinstance(other, QgsCoordinateReferenceSystem) and \
+                self._authid == other._authid
+
+        def __hash__(self):
+            return hash(self._authid)
 
     class QgsWkbTypes:
         @staticmethod
@@ -209,8 +228,13 @@ def _populate_core(core):
             return self._selected
 
         def getFeatures(self, request=None):
+            features = self._features
+            rect = getattr(request, "rect", None)
+            if rect is not None:  # Entités ponctuelles : clé « _xy »
+                features = [f for f in features
+                            if "_xy" not in f or rect.contains_xy(*f["_xy"])]
             limit = getattr(request, "limit", None)
-            return iter(self._features[:limit] if limit else self._features)
+            return iter(features[:limit] if limit else features)
 
     class QgsRasterLayer(QgsMapLayer):
         def bandCount(self):
@@ -233,9 +257,17 @@ def _populate_core(core):
 
         def __init__(self):
             self.limit = None
+            self.rect = None
+            self.attributes = None
 
         def setLimit(self, limit):
             self.limit = limit
+
+        def setFilterRect(self, rect):
+            self.rect = rect
+
+        def setSubsetOfAttributes(self, names, fields=None):
+            self.attributes = list(names)
 
         def setFlags(self, flags):
             pass
