@@ -24,6 +24,8 @@ La validation (``parse_style_spec``) ne dépend ni de QGIS ni de Qt.
 import contextlib
 import re
 
+from .i18n import tr
+
 STYLE_TYPES = ("single", "categorized", "graduated", "rule_based")
 CLASSIFICATION_METHODS = ("quantile", "jenks", "equal_interval", "pretty", "stddev")
 MAX_CATEGORIES = 60
@@ -209,17 +211,18 @@ def style_expressions(spec):
 
 def describe_style_spec(spec):
     """Résumé lisible d'une spécification normalisée."""
-    source = f"le champ « {spec['field']} »" if spec.get("field") else \
-        f"l'expression {spec.get('expression', '')}"
+    source = tr("le champ « {} »").format(spec["field"]) if spec.get("field") else \
+        tr("l'expression {}").format(spec.get("expression", ""))
     if spec["type"] == "single":
-        return f"Symbole unique ({spec.get('color') or 'couleur par défaut'})"
+        return tr("Symbole unique ({})").format(spec.get("color") or tr("couleur par défaut"))
     if spec["type"] == "categorized":
         count = len(spec["categories"]) if spec.get("categories") else "auto"
-        return f"Catégorisé selon {source} ({count} catégories)"
+        return tr("Catégorisé selon {source} ({count} catégories)").format(source=source,
+                                                                           count=count)
     if spec["type"] == "graduated":
-        return (f"Gradué selon {source} : {spec['classes']} classes, méthode "
-                f"{spec['method']}")
-    return f"Ensemble de règles ({len(spec['rules'])} règles)"
+        return tr("Gradué selon {source} : {classes} classes, méthode {method}").format(
+            source=source, classes=spec["classes"], method=spec["method"])
+    return tr("Ensemble de règles ({} règles)").format(len(spec["rules"]))
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +313,7 @@ def _base_symbol(layer, spec, color=None):
     from qgis.core import QgsSymbol
     symbol = QgsSymbol.defaultSymbol(layer.geometryType())
     if symbol is None:
-        raise StyleSpecError("Impossible de créer un symbole pour cette couche.")
+        raise StyleSpecError(tr("Impossible de créer un symbole pour cette couche."))
     if color is not None:
         symbol.setColor(color if not isinstance(color, str) else _qcolor(color))
     if spec.get("opacity") is not None:
@@ -346,7 +349,8 @@ def _unique_values(layer, spec, limit):
     if spec.get("field"):
         index = layer.fields().lookupField(spec["field"])
         if index < 0:
-            raise StyleSpecError(f"Champ « {spec['field']} » introuvable dans la couche.")
+            raise StyleSpecError(tr("Champ « {} » introuvable dans la couche.").format(
+                spec["field"]))
         values = layer.uniqueValues(index, limit + 1)
     else:
         from .ai_tools import iter_expression_values
@@ -383,7 +387,8 @@ def apply_style_spec(layer, spec, iface=None, history=None):
     style_type = spec["type"]
     attribute = spec.get("field") or spec.get("expression") or ""
     if spec.get("field") and layer.fields().lookupField(spec["field"]) < 0:
-        raise StyleSpecError(f"Champ « {spec['field']} » introuvable dans la couche.")
+        raise StyleSpecError(tr("Champ « {} » introuvable dans la couche.").format(
+            spec["field"]))
 
     if style_type == "single":
         renderer = QgsSingleSymbolRenderer(_base_symbol(layer, spec, spec.get("color")))
@@ -397,14 +402,15 @@ def apply_style_spec(layer, spec, iface=None, history=None):
             items = [{"value": v, "label": str(v), "color": None}
                      for v in _unique_values(layer, spec, MAX_CATEGORIES)]
             if not items:
-                raise StyleSpecError("Aucune valeur à catégoriser (champ vide ?).")
+                raise StyleSpecError(tr("Aucune valeur à catégoriser (champ vide ?)."))
         categories = []
         for index, item in enumerate(items):
             color = item.get("color") or _ramp_color(ramp, index, len(items))
             categories.append(QgsRendererCategory(
                 item["value"], _base_symbol(layer, spec, color), item["label"]))
         renderer = QgsCategorizedSymbolRenderer(attribute, categories)
-        details = f"Catégorisé selon {attribute} : {len(categories)} catégories"
+        details = tr("Catégorisé selon {attribute} : {count} catégories").format(
+            attribute=attribute, count=len(categories))
 
     elif style_type == "graduated":
         renderer = QgsGraduatedSymbolRenderer(attribute)
@@ -416,9 +422,10 @@ def apply_style_spec(layer, spec, iface=None, history=None):
         renderer.updateColorRamp(ramp.clone())
         ranges = renderer.ranges()
         if not ranges:
-            raise StyleSpecError("Aucune classe n'a pu être calculée (valeurs non numériques "
-                                 "ou couche vide ?).")
-        details = (f"Gradué selon {attribute} : {len(ranges)} classes ("
+            raise StyleSpecError(tr("Aucune classe n'a pu être calculée (valeurs non "
+                                    "numériques ou couche vide ?)."))
+        details = (tr("Gradué selon {attribute} : {count} classes").format(
+            attribute=attribute, count=len(ranges)) + " ("
                    + ", ".join(r.label() for r in ranges[:8])
                    + (", …" if len(ranges) > 8 else "") + ")")
 
@@ -437,8 +444,8 @@ def apply_style_spec(layer, spec, iface=None, history=None):
             else_rule.setIsElse(True)
             root.appendChild(else_rule)
         renderer = QgsRuleBasedRenderer(root)
-        details = f"Ensemble de règles : {len(rules)} règles" + \
-            (" + « autres »" if spec.get("else_color") else "")
+        details = tr("Ensemble de règles : {} règles").format(len(rules)) + \
+            (" + " + tr("« autres »") if spec.get("else_color") else "")
 
     history.push(layer)
     layer.setRenderer(renderer)
@@ -460,4 +467,4 @@ def apply_labels(layer, expression, enabled=True, iface=None, history=None):
         layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
     layer.setLabelsEnabled(bool(enabled))
     refresh_layer(layer, iface)
-    return "Étiquettes activées" if enabled else "Étiquettes désactivées"
+    return tr("Étiquettes activées") if enabled else tr("Étiquettes désactivées")

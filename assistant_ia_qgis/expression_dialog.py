@@ -28,6 +28,7 @@ from .expression_assistant import (
     FIELD_TYPES, MAX_AUTO_FIXES, MODES, AssistantReplyError, build_system_prompt,
     correction_prompt, parse_reply, sanitize_field_name,
 )
+from .i18n import tr as tr_text
 from .llm_client import LLMClient, LLMError, ToolCall
 from .project_analyzer import clean_text
 from .styling import STYLE_HISTORY, StyleSpecError, describe_style_spec, parse_style_spec
@@ -64,7 +65,7 @@ class ExpressionAssistantDialog(QDialog):
         form.addRow(self.tr("Couche :"), self.layer_combo)
         self.mode_combo = QComboBox()
         for key, label in MODES:
-            self.mode_combo.addItem(self.tr(label), key)
+            self.mode_combo.addItem(tr_text(label), key)
         self.mode_combo.currentIndexChanged.connect(self._update_mode_widgets)
         form.addRow(self.tr("Objectif :"), self.mode_combo)
         layout.addLayout(form)
@@ -304,7 +305,8 @@ class ExpressionAssistantDialog(QDialog):
                 return str(exc)
             if proposal["style"].get("field") and \
                     layer.fields().lookupField(proposal["style"]["field"]) < 0:
-                return f"Champ « {proposal['style']['field']} » introuvable dans la couche."
+                return self.tr("Champ « {} » introuvable dans la couche.").format(
+                    proposal["style"]["field"])
             self.preview_label.setText("🎨 " + describe_style_spec(proposal["style"]))
             return None
 
@@ -315,8 +317,9 @@ class ExpressionAssistantDialog(QDialog):
         if self._mode == "select":
             if "true_count" not in result:
                 self.preview_label.setText("")
-                return ("L'expression doit être booléenne (vraie ou fausse) ; valeurs obtenues : "
-                        + ", ".join(map(str, result.get("sample_values", [])[:5])))
+                return self.tr("L'expression doit être booléenne (vraie ou fausse) ; valeurs "
+                               "obtenues : {}").format(
+                    ", ".join(map(str, result.get("sample_values", [])[:5])))
             total = result.get("feature_count")
             self.preview_label.setText("🔎 " + self.tr("{} entité(s) sur {} correspondent.")
                                        .format(result["true_count"],

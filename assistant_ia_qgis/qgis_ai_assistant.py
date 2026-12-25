@@ -71,12 +71,17 @@ class QGISAIAssistant:
 
     def _init_translation(self):
         """Charger la traduction de l'interface si un fichier .qm est disponible."""
-        try:
-            locale = str(QSettings().value("locale/userLocale", "fr_FR") or "fr_FR")[:2]
-        except Exception:
-            locale = "fr"
-        locale_path = os.path.join(self.plugin_dir, 'i18n', f'qgis_ai_assistant_{locale}.qm')
-        if os.path.exists(locale_path):
+        locale = ""
+        with contextlib.suppress(Exception):
+            from qgis.core import QgsApplication
+            locale = QgsApplication.locale() or ""  # Langue réellement utilisée par QGIS
+        if not locale:
+            try:
+                locale = str(QSettings().value("locale/userLocale", "fr_FR") or "fr_FR")
+            except Exception:
+                locale = "fr"
+        locale_path = translation_file(self.plugin_dir, locale)
+        if locale_path:
             self.translator = QTranslator()
             if self.translator.load(locale_path):
                 QCoreApplication.installTranslator(self.translator)
@@ -271,6 +276,24 @@ class QGISAIAssistant:
     def run(self):
         """Compatibilité : initialiser l'interface."""
         self.initGui()
+
+
+def translation_file(plugin_dir, locale):
+    """
+    Fichier de traduction à charger pour une langue de QGIS (ex. « en_US »).
+
+    Le français est la langue d'origine (aucun fichier). Les autres langues utilisent
+    leur traduction si elle existe, sinon l'anglais, plus largement compris.
+    """
+    language = str(locale or "")[:2].lower()
+    if language == "fr":
+        return None
+    folder = os.path.join(plugin_dir, "i18n")
+    for candidate in (language, "en"):
+        path = os.path.join(folder, f"qgis_ai_assistant_{candidate}.qm")
+        if candidate and os.path.exists(path):
+            return path
+    return None
 
 
 def classFactory(iface):

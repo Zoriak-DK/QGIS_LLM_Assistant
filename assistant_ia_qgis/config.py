@@ -15,6 +15,7 @@ et un avertissement est journalisé.
 import contextlib
 
 from .llm_client import PROVIDERS, LLMConfig, detect_provider
+from .i18n import tr
 from .utils import log, to_bool, to_float, to_int
 
 SETTINGS_ORGANIZATION = "QGIS_AI_Assistant"
@@ -309,6 +310,6 @@ class PluginSettings:
 
     def model_label(self):
         """Libellé court « Fournisseur · modèle » pour l'interface."""
-        provider = PROVIDERS.get(self.provider, PROVIDERS["custom"])["label"]
+        provider = tr(PROVIDERS.get(self.provider, PROVIDERS["custom"])["label"])
         model = self.get_str("model_id") or "?"
         return f"{provider} · {model}"

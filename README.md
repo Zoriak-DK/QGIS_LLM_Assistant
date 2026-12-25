@@ -21,7 +21,7 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 
 **Privacy**: your messages and, if enabled, the project description are sent to the provider you choose. Use a local model for sensitive data. API keys are encrypted in the QGIS authentication database when it is available.
 
-The plugin interface and the detailed documentation below are in French. License: GPL v3 or later.
+**Languages**: the interface follows the QGIS language: French when QGIS is in French, English for every other language. The AI answers in the language you write in. The detailed documentation below is in French. License: GPL v3 or later.
 
 ## 🌟 Fonctionnalités
 
@@ -38,7 +38,7 @@ The plugin interface and the detailed documentation below are in French. License
 - **📎 Pièces jointes** : fichiers texte (CSV, GeoJSON, Python, SQL, QML…) et images, par le bouton 📎, par glisser-déposer ou en collant une capture d'écran (Ctrl+V)
 - **ε Assistant d'expressions et de symbologie** : décrivez une sélection, un champ calculé, des étiquettes ou un style en langage naturel ; la proposition est vérifiée sur la couche, corrigée automatiquement si besoin, puis appliquée (style annulable)
 - **🔧 Outils de traitement** : recherche dans les algorithmes disponibles avec leurs identifiants (`native:buffer`...)
-- **🇫🇷 Interface en français**
+- **🇫🇷 🇬🇧 Interface en français et en anglais** : elle suit la langue de QGIS, en français si QGIS est en français, en anglais pour toutes les autres langues
 
 ## 📥 Installation
 
@@ -251,6 +251,19 @@ Structure du plugin :
 | `main_dialog.py` | Interface de chat (panneau ou fenêtre) |
 | `settings_dialog.py` | Dialogue des paramètres |
 | `qgis_ai_assistant.py` | Intégration dans QGIS (menus, barre d'outils, panneau) |
+| `i18n.py`, `i18n/` | Traduction de l'interface (`qgis_ai_assistant_en.ts` et `.qm`) |
+
+### Traductions
+
+Les textes de l'interface sont écrits en français dans le code (`self.tr("…")` dans les classes Qt, `tr("…")` ailleurs, `N_("…")` pour les constantes traduites à l'affichage). Après avoir ajouté ou modifié un texte :
+
+```bash
+python scripts/i18n_update.py          # met à jour i18n/qgis_ai_assistant_en.ts et recompile le .qm (lrelease)
+```
+
+Complétez les traductions marquées `unfinished` dans le fichier `.ts` (à la main ou avec Qt Linguist), puis relancez le script. `python scripts/i18n_update.py --check` échoue s'il reste un texte non traduit ; un test vérifie aussi que le `.qm` est à jour. Pour une nouvelle langue : `--lang es`, par exemple.
+
+Les textes destinés uniquement à l'IA (invites, descriptions et résultats des outils, description des zones) restent en français : le modèle répond dans la langue de l'utilisateur.
 
 ## 🐛 Dépannage
 
@@ -280,6 +293,9 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 ## 📝 Historique des versions
 
 Voir [CHANGELOG.md](CHANGELOG.md).
+
+### Version 1.4.0 (2026-12-25)
+- Interface en anglais (selon la langue de QGIS)
 
 ### Version 1.3.0 (2026-12-25)
 - Désignation d'une zone de la carte (emprise, entités, expression de sélection, image)

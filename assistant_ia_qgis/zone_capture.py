@@ -14,6 +14,7 @@ sous forme de pièces jointes :
 import contextlib
 
 from .attachments import image_from_qimage, make_text_attachment
+from .i18n import N_
 from .project_analyzer import clean_text, crs_label, format_extent, layer_kind
 from .utils import log
 
@@ -28,8 +29,9 @@ MAX_LAYERS = 30
 #: Côté maximal de l'image de la zone (pixels)
 ZONE_IMAGE_SIDE = 1024
 
-ZONE_NAME = "Zone de la carte"
-ZONE_IMAGE_NAME = "Image de la zone"
+#: Noms enregistrés en français, traduits à l'affichage (``attachment_label``)
+ZONE_NAME = N_("Zone de la carte")
+ZONE_IMAGE_NAME = N_("Image de la zone")
 
 
 def create_zone_tool(canvas, on_zone, on_cancel=None):
