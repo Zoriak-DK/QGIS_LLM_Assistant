@@ -14,6 +14,7 @@ Un plugin **Assistant IA pour QGIS** qui peut analyser des projets, exécuter de
 - **QGIS tools for the AI**: it inspects layers and statistics, checks expressions, finds and runs Processing algorithms, selects, zooms, adds virtual fields, styles and labels layers. By default, you confirm any change
 - **PyQGIS code execution**: run the code suggested by the AI from the chat, after reviewing it
 - **Expression and symbology assistant**: describe a selection, a calculated field, labels or a style in plain language; the result is checked against the layer before you apply it
+- **Map zones and attachments**: draw a rectangle on the map to point the AI at an area (extent, features and an image of the area), attach text files (CSV, GeoJSON, Python…) or images, paste a screenshot
 - **Conversations**: streaming replies, multiple tabs, automatic saving, Markdown/JSON export
 
 **Installation**: download the ZIP from the [releases page](https://github.com/Zoriak-DK/QGIS_LLM_Assistant/releases), then in QGIS open **Plugins > Manage and Install Plugins > Install from ZIP**. Set your provider and API key in the plugin settings (no key is needed for Ollama or LM Studio).
@@ -33,6 +34,8 @@ The plugin interface and the detailed documentation below are in French. License
 - **🌐 Multi-fournisseurs** : OpenAI, Mistral AI, Anthropic (Claude), Google (Gemini), OpenRouter, **Ollama** et **LM Studio** (modèles locaux), ou tout service compatible OpenAI
 - **📑 Conversations multiples** en onglets, titres automatiques, sauvegarde automatique, export Markdown/JSON et import
 - **🧰 Outils QGIS pour l'IA** : l'IA consulte les couches, champs et statistiques, vérifie ses expressions, cherche et lance des algorithmes, sélectionne, zoome, crée des champs virtuels, style et étiquette les couches en appelant directement les outils du plugin (« function calling »), les modifications étant confirmées par l'utilisateur
+- **⌖ Désigner une zone de la carte** : tracez un rectangle, l'IA reçoit son emprise, les entités qu'elle contient, une expression pour les sélectionner et, en option, une image de la zone
+- **📎 Pièces jointes** : fichiers texte (CSV, GeoJSON, Python, SQL, QML…) et images, par le bouton 📎, par glisser-déposer ou en collant une capture d'écran (Ctrl+V)
 - **ε Assistant d'expressions et de symbologie** : décrivez une sélection, un champ calculé, des étiquettes ou un style en langage naturel ; la proposition est vérifiée sur la couche, corrigée automatiquement si besoin, puis appliquée (style annulable)
 - **🔧 Outils de traitement** : recherche dans les algorithmes disponibles avec leurs identifiants (`native:buffer`...)
 - **🇫🇷 Interface en français**
@@ -130,6 +133,14 @@ Bouton **ε** de l'assistant ou menu **Assistant IA > Assistant d'expressions et
 
 Seuls les noms et types des champs sont transmis à l'IA, ainsi que quelques valeurs distinctes si des *entités d'exemple* sont autorisées dans les paramètres.
 
+### Désigner une zone et joindre des fichiers
+
+- **⌖ Désigner une zone** (à gauche de la zone de saisie) : tracez un rectangle sur la carte (Échap pour annuler). L'IA reçoit le SCR et l'emprise de la zone, son polygone WKT, une expression prête à l'emploi pour sélectionner les entités de la zone, et pour chaque couche visible le nombre d'entités et quelques exemples d'attributs. Une image de la carte sur cette zone est jointe si l'option est cochée dans les paramètres (onglet du contexte). Exemple : *« Dans la zone désignée, sélectionne les bâtiments de plus de 100 m² »*.
+- **📎 Joindre des fichiers** : fichiers texte (TXT, CSV, TSV, JSON, GeoJSON, KML, GPX, Python, SQL, QML, SLD, XML…, 100 000 caractères au plus par fichier) et images (PNG, JPEG, GIF, WebP, BMP, TIFF ; réduites à 1 568 pixels de côté). Vous pouvez aussi déposer des fichiers dans la zone de saisie ou coller une image (Ctrl+V), par exemple une capture d'écran.
+- Les pièces jointes en attente s'affichent au-dessus de la zone de saisie ; cliquez sur ✕ pour en retirer une. 8 pièces jointes au plus par message.
+- Le texte des pièces jointes reste dans l'historique transmis à l'IA ; les images ne sont envoyées qu'avec le dernier message qui en contient, pour limiter la consommation de jetons.
+- Les images nécessitent un modèle qui les lit (GPT-4o, GPT-5, Claude, Gemini, Pixtral, llava ou qwen2.5vl sous Ollama…). Les autres modèles renvoient une erreur : retirez l'image ou changez de modèle.
+
 ### Gérer les conversations
 
 - **＋ Nouvelle conversation** : crée un onglet ; le titre est déduit de votre premier message
@@ -199,7 +210,7 @@ Le bouton **Récupérer la liste** affiche les modèles réellement disponibles 
 
 ### Sécurité
 - **Clés API** : stockées chiffrées dans la base d'authentification de QGIS, protégée par le mot de passe principal (demandé par QGIS au premier usage). Si cette base est indisponible, la clé est conservée en clair dans les paramètres et un avertissement s'affiche.
-- **Données envoyées** : vos messages, l'historique récent, les résultats des codes exécutés et, si l'option est active, la description du projet (nom du fichier du projet, noms de couches et de champs, SCR, emprise) sont envoyés au fournisseur. Les valeurs attributaires ne sont envoyées que si vous activez les *entités d'exemple*. Utilisez un modèle local (Ollama, LM Studio) pour les données sensibles.
+- **Données envoyées** : vos messages, l'historique récent, les résultats des codes exécutés, vos pièces jointes (fichiers, images, zones désignées avec leurs valeurs attributaires) et, si l'option est active, la description du projet (nom du fichier du projet, noms de couches et de champs, SCR, emprise) sont envoyés au fournisseur. Les valeurs attributaires ne sont envoyées que si vous activez les *entités d'exemple*. Utilisez un modèle local (Ollama, LM Studio) pour les données sensibles.
 - **Exécution de code** : le code s'exécute dans QGIS avec vos droits, sans bac à sable. Des noms de couches, de champs ou des valeurs piégés peuvent amener l'IA à proposer du code malveillant : gardez la confirmation activée et relisez le code. La confirmation est de toute façon exigée lorsque des opérations sensibles sont détectées (fichiers, commandes système, réseau...), mais cette détection est indicative. Le code d'une conversation importée ne peut pas être exécuté directement.
 - **Liens** : seuls les liens web (`http`/`https`) des réponses peuvent être ouverts, après confirmation ; les images ne sont pas chargées.
 - **Réseau** : les redirections HTTP ne sont jamais suivies et aucune clé API n'est envoyée en `http://` à un serveur distant ; utilisez des URL HTTPS pour les fournisseurs distants. La taille des réponses est limitée à 10 Mo.
@@ -269,6 +280,10 @@ Les messages du plugin sont visibles dans **Vue > Panneaux > Journal des message
 ## 📝 Historique des versions
 
 Voir [CHANGELOG.md](CHANGELOG.md).
+
+### Version 1.3.0 (2026-12-25)
+- Désignation d'une zone de la carte (emprise, entités, expression de sélection, image)
+- Pièces jointes : fichiers texte et images, glisser-déposer, capture d'écran collée
 
 ### Version 1.2.0 (2026-12-08)
 - Outils QGIS appelables par l'IA (tous fournisseurs, streaming compris), avec confirmation des modifications

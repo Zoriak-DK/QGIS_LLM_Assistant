@@ -391,3 +391,81 @@ def test_long_answer_keeps_its_beginning_visible(qapp, widget, monkeypatch):
                       bar.value() == view._message_target(bubble))
     # Le début de la réponse est en haut de la vue, pas sa fin
     assert bar.value() < bar.maximum()
+
+
+# -- Pièces jointes et zone de la carte ----------------------------------------------
+
+def test_send_message_with_attachments(qapp, widget, monkeypatch, tmp_path):
+    from qgis.PyQt.QtGui import QColor, QImage
+    captured = {}
+
+    def fake_chat(self, messages, stream=False, on_delta=None, should_cancel=None):
+        captured["messages"] = messages
+        return "Bien reçu"
+
+    monkeypatch.setattr(LLMClient, "chat", fake_chat)
+    path = tmp_path / "zones.geojson"
+    path.write_text('{"type": "FeatureCollection", "features": []}', encoding="utf-8")
+    widget.attach_files([str(path)])
+    img = QImage(40, 30, QImage.Format.Format_RGB32)
+    img.fill(QColor("red"))
+    widget._on_image_pasted(img)
+    assert len(widget.pending_attachments()) == 2
+    assert widget.attachments_bar.isVisibleTo(widget)
+
+    widget._on_send_clicked()  # Texte vide : les pièces jointes suffisent
+    conv = widget.conversation_manager.current_conversation
+    assert wait_until(qapp, lambda: len(conv.messages) == 2)
+    sent = captured["messages"][-1]
+    assert '<piece_jointe nom="zones.geojson">' in sent["content"]
+    assert sent["images"][0]["mime"] == "image/png"
+    assert widget.pending_attachments() == []
+    assert not widget.attachments_bar.isVisibleTo(widget)
+    bubble = widget.current_view()._bubbles[conv.messages[0]["id"]]
+    assert "zones.geojson" in bubble.attachments_label.text()
+
+    # Une nouvelle image : les données de la précédente ne sont plus conservées
+    widget._on_image_pasted(img)
+    widget.input_field.setPlainText("Et celle-ci ?")
+    widget._on_send_clicked()
+    assert wait_until(qapp, lambda: len(conv.messages) == 4)
+    first_images = [a for a in conv.messages[0]["meta"]["attachments"] if a["type"] == "image"]
+    assert "data" not in first_images[0]
+    assert len(captured["messages"][-1]["images"]) == 1
+
+
+def test_image_error_mentions_vision(qapp, widget, monkeypatch):
+    from qgis.PyQt.QtGui import QColor, QImage
+    from assistant_ia_qgis.llm_client import LLMError
+
+    def failing_chat(self, messages, stream=False, on_delta=None, should_cancel=None):
+        raise LLMError("HTTP 400 : image_url non pris en charge")
+
+    monkeypatch.setattr(LLMClient, "chat", failing_chat)
+    img = QImage(20, 20, QImage.Format.Format_RGB32)
+    img.fill(QColor("blue"))
+    widget._on_image_pasted(img)
+    widget.input_field.setPlainText("Décris l'image")
+    widget._on_send_clicked()
+    conv = widget.conversation_manager.current_conversation
+    assert wait_until(qapp, lambda: conv.messages[-1]["kind"] == "error")
+    assert "lit les images" in conv.messages[-1]["content"]
+
+
+def test_attach_zone_replaces_previous_zone(qapp, widget, monkeypatch):
+    from assistant_ia_qgis import main_dialog
+    from assistant_ia_qgis.attachments import make_text_attachment
+
+    calls = []
+
+    def fake_zone(canvas, rect, include_image=True, project=None):
+        calls.append(include_image)
+        return [make_text_attachment("Zone de la carte", f"zone {len(calls)}", kind="zone")]
+
+    monkeypatch.setattr(main_dialog, "zone_attachments", fake_zone)
+    widget.attach_zone(object(), canvas=object())
+    widget.attach_zone(object(), canvas=object())
+    zones = [a for a in widget.pending_attachments() if a["kind"] == "zone"]
+    assert [z["text"] for z in zones] == ["zone 2"]
+    assert calls == [True, True]
+    assert widget.input_field.toPlainText().startswith("Dans la zone désignée")

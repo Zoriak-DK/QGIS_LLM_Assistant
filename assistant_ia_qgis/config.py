@@ -47,6 +47,7 @@ DEFAULTS = {
     "context_include_fields": True,
     "context_sample_rows": 0,
     "context_max_layers": 50,
+    "zone_include_image": True,
     "enable_code_execution": True,
     "confirm_code_execution": True,
     "execution_timeout": 300,

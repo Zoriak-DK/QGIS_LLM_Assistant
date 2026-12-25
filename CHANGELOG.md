@@ -2,6 +2,18 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.3.0] - 2026-12-25
+
+### Ajouté
+- **Désigner une zone de la carte** (bouton **⌖** à gauche de la zone de saisie) : tracez un rectangle sur la carte, l'IA reçoit le SCR et l'emprise de la zone, son polygone WKT, une expression prête à l'emploi pour sélectionner les entités de la zone, et pour chaque couche visible le nombre d'entités et quelques exemples d'attributs. Une image de la carte sur cette zone est jointe en option (paramètre « Joindre une image de la carte aux zones désignées », activé par défaut).
+- **Pièces jointes** (bouton **📎**, glisser-déposer ou Ctrl+V) : fichiers texte (CSV, GeoJSON, KML, Python, SQL, QML…, 100 000 caractères au plus) et images (réduites à 1 568 pixels de côté), 8 au plus par message, retirables avant l'envoi. Elles s'affichent sous le message et dans l'export Markdown.
+- Envoi d'images aux modèles qui les lisent, pour tous les formats d'API (OpenAI et compatibles, Anthropic, Gemini). En cas d'erreur, le message rappelle que le modèle ne lit peut-être pas les images.
+
+### Sécurité
+- Le contenu des pièces jointes est transmis entre balises `<piece_jointe>`, comme des données et jamais comme des instructions ; les noms de fichiers sont nettoyés.
+- Les fichiers binaires et les formats non pris en charge sont refusés ; taille lue limitée à 20 Mo.
+- Seules les images du dernier message qui en contient sont envoyées et conservées dans les conversations enregistrées. Les pièces jointes d'une conversation importée sont ignorées.
+
 ## [1.2.5] - 2026-12-22
 
 ### Corrigé
