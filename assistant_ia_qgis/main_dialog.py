@@ -27,7 +27,7 @@ from qgis.core import QgsProject
 
 from .attachments import (
     IMAGE_EXTENSIONS, MAX_ATTACHMENTS, TEXT_EXTENSIONS, AttachmentError, attachment_label,
-    image_from_qimage, load_file, strip_image_data, valid_attachments,
+    attachment_preview, image_from_qimage, load_file, strip_image_data, valid_attachments,
 )
 from .code_runner import check_syntax, execute_code, extract_python_blocks, \
     find_risky_operations
@@ -1233,7 +1233,8 @@ class AIAssistantWidget(QWidget):
         for index, attachment in enumerate(self._pending_attachments):
             chip = QToolButton()
             chip.setText(attachment_label(attachment) + "  ✕")
-            chip.setToolTip(self.tr("Retirer cette pièce jointe"))
+            chip.setToolTip(self.tr("Contenu envoyé à l'IA (cliquer pour retirer) :") +
+                            "\n\n" + attachment_preview(attachment))
             chip.setStyleSheet("QToolButton { background: #eceff1; border: 1px solid #cfd8dc;"
                                " border-radius: 8px; padding: 1px 6px; }")
             chip.clicked.connect(lambda _=False, i=index: self.remove_attachment(i))

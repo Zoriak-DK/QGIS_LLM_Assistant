@@ -13,6 +13,11 @@ Toutes les modifications notables du plugin Assistant IA QGIS seront documentée
 - Le contenu des pièces jointes est transmis entre balises `<piece_jointe>`, comme des données et jamais comme des instructions ; les noms de fichiers sont nettoyés.
 - Les fichiers binaires et les formats non pris en charge sont refusés ; taille lue limitée à 20 Mo.
 - Seules les images du dernier message qui en contient sont envoyées et conservées dans les conversations enregistrées. Les pièces jointes d'une conversation importée sont ignorées.
+- Les images sont réduites dès le décodage : une image très grande ou piégée n'est jamais décodée en pleine résolution.
+- L'infobulle de chaque pièce jointe en attente montre le contenu qui sera envoyé à l'IA (par exemple les attributs des entités d'une zone).
+
+### Maintenance
+- Contrôles de qualité : espaces superflus supprimés, variables ambiguës (`l`) renommées ; Ruff (erreurs, avertissements, sécurité), Bandit et detect-secrets ne signalent plus rien.
 
 ## [1.2.5] - 2026-12-22
 

@@ -69,11 +69,11 @@ def zone_expression(rect, crs):
 
 def _layer_rect(rect, map_crs, layer, project):
     """Emprise de la zone dans le SCR de la couche."""
-    from qgis.core import QgsCoordinateTransform
     layer_crs = layer.crs()
     if map_crs is None or not map_crs.isValid() or not layer_crs.isValid() \
             or layer_crs == map_crs:
         return rect
+    from qgis.core import QgsCoordinateTransform
     transform = QgsCoordinateTransform(map_crs, layer_crs, project)
     return transform.transformBoundingBox(rect)
 

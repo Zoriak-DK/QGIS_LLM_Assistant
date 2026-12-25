@@ -133,6 +133,38 @@ def image_from_qimage(image, name, kind="file"):
     return make_image_attachment(name, data.data(), mime, image.width(), image.height(), kind)
 
 
+def _read_image(path):
+    """
+    Lire une image en la réduisant dès le décodage : une image très grande (ou
+    piégée) n'est jamais décodée en pleine résolution.
+    """
+    from qgis.PyQt.QtCore import QSize, Qt
+    from qgis.PyQt.QtGui import QImageReader
+
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)  # Orientation EXIF des photos
+    size = reader.size()
+    if not size.isValid() or size.isEmpty():
+        raise AttachmentError("image illisible")
+    if max(size.width(), size.height()) > MAX_IMAGE_SIDE:
+        reader.setScaledSize(size.scaled(QSize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE),
+                                         Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    if image.isNull():
+        raise AttachmentError(f"image illisible ({reader.errorString()})")
+    return image
+
+
+def attachment_preview(attachment, max_chars=1500):
+    """Aperçu du contenu transmis à l'IA (infobulle des pièces jointes)."""
+    if attachment.get("type") != "text":
+        return f"Image envoyée à l'IA : {attachment.get('width')}×{attachment.get('height')} px"
+    text = attachment.get("text") or ""
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n…"
+    return text
+
+
 def load_file(path):
     """
     Lire un fichier à joindre à un message.
@@ -157,11 +189,7 @@ def load_file(path):
                               f"{human_size(MAX_FILE_BYTES)} au plus)")
 
     if extension in IMAGE_EXTENSIONS:
-        from qgis.PyQt.QtGui import QImage
-        image = QImage(path)
-        if image.isNull():
-            raise AttachmentError("image illisible")
-        return image_from_qimage(image, name)
+        return image_from_qimage(_read_image(path), name)
 
     try:
         with open(path, "rb") as handle:

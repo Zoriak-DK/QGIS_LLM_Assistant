@@ -172,8 +172,8 @@ class ProjectAnalyzer:
             'layers': layers,
             'extent': self._get_project_extent(),
             'layer_count': len(layers),
-            'vector_layer_count': sum(1 for l in layers if l['type'].startswith('vector')),
-            'raster_layer_count': sum(1 for l in layers if l['type'] == 'raster'),
+            'vector_layer_count': sum(1 for lyr in layers if lyr['type'].startswith('vector')),
+            'raster_layer_count': sum(1 for lyr in layers if lyr['type'] == 'raster'),
             'summary': self._generate_summary(),
         }
 

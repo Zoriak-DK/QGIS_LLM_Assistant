@@ -142,9 +142,9 @@ class ExpressionAssistantDialog(QDialog):
             active_id = None
         self.layer_combo.blockSignals(True)
         self.layer_combo.clear()
-        layers = [l for l in QgsProject.instance().mapLayers().values()
-                  if isinstance(l, QgsVectorLayer)]
-        for layer in sorted(layers, key=lambda l: l.name().lower()):
+        layers = [lyr for lyr in QgsProject.instance().mapLayers().values()
+                  if isinstance(lyr, QgsVectorLayer)]
+        for layer in sorted(layers, key=lambda lyr: lyr.name().lower()):
             self.layer_combo.addItem(clean_text(layer.name(), 80), layer.id())
         wanted = current or active_id
         index = self.layer_combo.findData(wanted) if wanted else -1
