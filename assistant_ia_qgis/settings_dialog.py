@@ -20,6 +20,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .config import DEFAULTS, PluginSettings
+from .i18n import tr as tr_text
 from .llm_client import PROVIDERS, LLMClient, LLMConfig, LLMError, is_insecure_url
 from .prompts import build_system_prompt, clean_custom_instructions
 from .utils import plugin_icon
@@ -50,7 +51,7 @@ class _BackgroundTask(QObject):
         except LLMError as exc:
             self.failed.emit(self.name, str(exc))
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(self.name, f"Erreur inattendue : {exc}")
+            self.failed.emit(self.name, tr_text("Erreur inattendue : {}").format(exc))
 
 
 class AISettingsDialog(QDialog):
@@ -133,7 +134,7 @@ class AISettingsDialog(QDialog):
 
         self.provider_combo = QComboBox()
         for key, preset in PROVIDERS.items():
-            self.provider_combo.addItem(self.tr(preset["label"]), key)
+            self.provider_combo.addItem(tr_text(preset["label"]), key)
         form.addRow(self.tr("Fournisseur :"), self.provider_combo)
 
         self.api_url_input = QLineEdit()

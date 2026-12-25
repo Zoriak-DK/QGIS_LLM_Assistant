@@ -41,6 +41,7 @@ from .llm_client import LLMCancelled, LLMClient, LLMError, has_images
 from .project_analyzer import ProjectAnalyzer
 from .prompts import QUICK_PROMPTS, build_system_prompt, fix_request_prompt
 from .qgis_tools import QGISToolsExecutor
+from .i18n import tr as tr_text
 from .utils import log, plugin_icon
 from .zone_capture import create_zone_tool, zone_attachments
 
@@ -171,6 +172,8 @@ class ChatWorker(QObject):
         self._cancel = threading.Event()
         self._tool_event = threading.Event()
         self._tool_results = None
+        #: Vrai si l'échec se corrige dans les paramètres (clé, URL, modèle…)
+        self.config_error = False
 
     def cancel(self):
         self._cancel.set()
@@ -199,9 +202,10 @@ class ChatWorker(QObject):
         except LLMCancelled:
             self.cancelled.emit(self.request_id)
         except LLMError as exc:
+            self.config_error = exc.config_error
             self.failed.emit(self.request_id, str(exc))
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(self.request_id, f"Erreur inattendue : {exc}")
+            self.failed.emit(self.request_id, tr_text("Erreur inattendue : {}").format(exc))
         finally:
             # Revenir dans le thread principal pour y être détruit proprement
             app = QCoreApplication.instance()
@@ -232,11 +236,11 @@ class ChatWorker(QObject):
                 messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                                  "content": outcome.content, "is_error": outcome.is_error})
         else:
-            texts.append("_[Nombre maximal d'appels d'outils atteint : la demande est "
-                         "peut-être incomplète.]_")
+            texts.append("_[" + tr_text("Nombre maximal d'appels d'outils atteint : la "
+                                        "demande est peut-être incomplète.") + "]_")
         text = "\n\n".join(texts).strip()
         if not text:
-            raise LLMError("La réponse du modèle est vide.")
+            raise LLMError(tr_text("La réponse du modèle est vide."))
         return text
 
     def _wait_for_tools(self, calls):
@@ -250,7 +254,7 @@ class ChatWorker(QObject):
             raise LLMCancelled()
         outcomes = list(self._tool_results or [])
         while len(outcomes) < len(calls):  # Par sécurité : un résultat par appel
-            outcomes.append(ToolOutcome("Outil non exécuté.", True, "non exécuté"))
+            outcomes.append(ToolOutcome("Outil non exécuté.", True, tr_text("non exécuté")))
         return outcomes
 
 
@@ -712,7 +716,7 @@ class CodeConfirmDialog(QDialog):
 
         if risks:
             warning = QLabel(self.tr("⚠️ Opérations sensibles détectées : {}").format(
-                ", ".join(risks)))
+                ", ".join(tr_text(r) for r in risks)))
             warning.setWordWrap(True)
             warning.setStyleSheet("color: #b45309; font-weight: bold;")
             layout.addWidget(warning)
@@ -959,7 +963,7 @@ class AIAssistantWidget(QWidget):
     def _build_suggestions_menu(self):
         menu = QMenu(self)
         for label, prompt, send_now in QUICK_PROMPTS:
-            action = menu.addAction(self.tr(label))
+            action = menu.addAction(tr_text(label))
             action.triggered.connect(
                 lambda _=False, p=prompt, s=send_now: self._use_quick_prompt(p, s))
         return menu
@@ -1377,9 +1381,9 @@ class AIAssistantWidget(QWidget):
 
     def _use_quick_prompt(self, prompt, send_now):
         if send_now and not self.is_busy():
-            self.send_text(self.tr(prompt))
+            self.send_text(tr_text(prompt))
         else:
-            self.input_field.setPlainText(self.tr(prompt))
+            self.input_field.setPlainText(tr_text(prompt))
             self.input_field.setFocus()
             cursor = self.input_field.textCursor()
             cursor.movePosition(cursor.MoveOperation.End)
@@ -1516,7 +1520,7 @@ class AIAssistantWidget(QWidget):
             if not dialog.exec():
                 outcome = ToolOutcome(
                     "L'utilisateur a refusé cette action. Ne la relancez pas ; proposez une "
-                    "alternative ou demandez-lui ce qu'il souhaite.", True, "refusé")
+                    "alternative ou demandez-lui ce qu'il souhaite.", True, tr_text("refusé"))
                 self._show_tool_activity(label, outcome)
                 return outcome
         tool = TOOLS_BY_NAME.get(call.name)
@@ -1563,16 +1567,18 @@ class AIAssistantWidget(QWidget):
         if not self._is_current_request(request_id):
             return
         partial = self._live_text.strip()
+        worker_config_error = bool(getattr(self._active_worker, "config_error", False))
         conv_id = self._finish_request()
         if partial:
             self.conversation_manager.add_message(
-                conv_id, partial + "\n\n_[Réponse incomplète]_", is_user=False, fmt="markdown")
+                conv_id, partial + "\n\n_[" + self.tr("Réponse incomplète") + "]_", is_user=False, fmt="markdown")
         if self._request_has_images:
             error = f"{error}\n\n" + self.tr(
                 "Ce message contient des images : le modèle choisi ne les accepte peut-être "
                 "pas. Retirez-les ou choisissez un modèle qui lit les images (GPT-4o, Claude, "
                 "Gemini, Pixtral, llava…).")
-        self._add_error(conv_id, error, offer_settings=_is_config_error(error))
+        self._add_error(conv_id, error,
+                        offer_settings=worker_config_error or _is_config_error(error))
         log(f"Erreur de réponse IA : {error}", "Warning")
 
     def _on_response_cancelled(self, request_id):
@@ -1592,7 +1598,7 @@ class AIAssistantWidget(QWidget):
         conv_id = self._finish_request()
         if partial and conv_id:
             self.conversation_manager.add_message(
-                conv_id, partial + "\n\n_[Réponse interrompue]_", is_user=False, fmt="markdown")
+                conv_id, partial + "\n\n_[" + self.tr("Réponse interrompue") + "]_", is_user=False, fmt="markdown")
         self.status_label.setText(self.tr("Réponse interrompue."))
 
     def _add_error(self, conv_id, error, offer_settings=False):
@@ -1631,7 +1637,7 @@ class AIAssistantWidget(QWidget):
     def request_fix(self):
         """Demander à l'IA de corriger le code qui vient d'échouer."""
         if not self.is_busy():
-            self.send_text(self.tr(fix_request_prompt()))
+            self.send_text(tr_text(fix_request_prompt()))
 
     # -- Exécution de code ---------------------------------------------------------
 
@@ -1879,10 +1885,9 @@ class AIAssistantWidget(QWidget):
 
 
 def _is_config_error(error):
+    """Repli quand l'erreur ne vient pas d'une LLMError (codes HTTP, indépendants de la langue)."""
     text = str(error)
-    return any(marker in text for marker in (
-        "HTTP 401", "HTTP 403", "HTTP 404", "n'est pas configurée", "Aucun modèle",
-        "Impossible de joindre"))
+    return any(marker in text for marker in ("HTTP 401", "HTTP 403", "HTTP 404"))
 
 
 class ConversationTabBar(QTabBar):

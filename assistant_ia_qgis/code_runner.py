@@ -15,6 +15,8 @@ import time
 import traceback
 from dataclasses import dataclass
 
+from .i18n import N_, tr
+
 CODE_BLOCK_RE = re.compile(r"```[ \t]*([\w+-]*)[^\n]*\n(.*?)```", re.DOTALL)
 
 PYTHON_LANGUAGES = {"python", "py", "python3", "pyqgis"}
@@ -25,22 +27,22 @@ PYTHON_LANGUAGES = {"python", "py", "python3", "pyqgis"}
 # Elle est INDICATIVE : du code volontairement obscurci peut lui échapper. Elle sert
 # à attirer l'attention de l'utilisateur, pas à garantir l'innocuité du code.
 
-FILES = "accès ou modification de fichiers"
-COMMANDS = "exécution de commandes système"
-NETWORK = "accès réseau"
-DYNAMIC = "exécution de code dynamique"
-INTROSPECTION = "accès dynamique aux attributs ou aux mécanismes internes de Python"
-NATIVE = "appel de code natif"
-SERIALIZATION = "désérialisation de données (pickle, marshal...)"
-OBFUSCATION = "décodage de données (possible dissimulation de code)"
-INTERPRETER = "accès à l'interpréteur Python (module sys)"
-DATA_DELETE = "suppression d'entités ou de champs"
-DATA_CHANGE = "modification de données sources"
-LAYERS = "retrait de couches ou vidage du projet"
-FILE_WRITE = "écriture de fichiers"
-FILE_READ = "lecture de fichiers (le contenu affiché sera transmis à l'IA)"
-PROJECT_WRITE = "enregistrement du projet"
-ENVIRONMENT = "modification de l'environnement ou des paramètres"
+FILES = N_("accès ou modification de fichiers")
+COMMANDS = N_("exécution de commandes système")
+NETWORK = N_("accès réseau")
+DYNAMIC = N_("exécution de code dynamique")
+INTROSPECTION = N_("accès dynamique aux attributs ou aux mécanismes internes de Python")
+NATIVE = N_("appel de code natif")
+SERIALIZATION = N_("désérialisation de données (pickle, marshal...)")
+OBFUSCATION = N_("décodage de données (possible dissimulation de code)")
+INTERPRETER = N_("accès à l'interpréteur Python (module sys)")
+DATA_DELETE = N_("suppression d'entités ou de champs")
+DATA_CHANGE = N_("modification de données sources")
+LAYERS = N_("retrait de couches ou vidage du projet")
+FILE_WRITE = N_("écriture de fichiers")
+FILE_READ = N_("lecture de fichiers (le contenu affiché sera transmis à l'IA)")
+PROJECT_WRITE = N_("enregistrement du projet")
+ENVIRONMENT = N_("modification de l'environnement ou des paramètres")
 
 #: Modules dont l'import est signalé (le premier composant du nom suffit)
 RISKY_MODULES = {
@@ -144,17 +146,18 @@ class ExecutionResult:
         """Présenter le résultat en Markdown pour l'historique de conversation."""
         lines = []
         if self.success:
-            lines.append(f"✅ **Code exécuté avec succès** ({self.duration:.2f} s)")
+            lines.append("✅ **" + tr("Code exécuté avec succès") + f"** ({self.duration:.2f} s)")
         else:
-            lines.append(f"❌ **L'exécution a échoué** ({self.duration:.2f} s)")
+            lines.append("❌ **" + tr("L'exécution a échoué") + f"** ({self.duration:.2f} s)")
         output = _truncate(self.output.strip(), max_chars)
         if output:
-            lines.append("**Sortie :**\n```text\n" + output + "\n```")
+            lines.append("**" + tr("Sortie :") + "**\n```text\n" + output + "\n```")
         elif self.success:
-            lines.append("_Aucune sortie (utilisez `print()` pour afficher des résultats)._")
+            lines.append("_" + tr("Aucune sortie (utilisez `print()` pour afficher des "
+                                  "résultats).") + "_")
         if self.error:
-            lines.append("**Erreur :**\n```text\n" + _truncate(self.error.strip(), max_chars)
-                         + "\n```")
+            lines.append("**" + tr("Erreur :") + "**\n```text\n"
+                         + _truncate(self.error.strip(), max_chars) + "\n```")
         return "\n\n".join(lines)
 
 
@@ -292,7 +295,8 @@ def check_syntax(code):
         compile(code, "<assistant-ia>", "exec")
         return None
     except SyntaxError as exc:
-        return f"Erreur de syntaxe ligne {exc.lineno} : {exc.msg}"
+        return tr("Erreur de syntaxe ligne {line} : {message}").format(line=exc.lineno,
+                                                                       message=exc.msg)
 
 
 class ExecutionTimeout(BaseException):
@@ -384,8 +388,8 @@ def execute_code(code, namespace=None, timeout=None):
     except ExecutionTimeout:
         return ExecutionResult(
             False, stdout.getvalue(),
-            f"Exécution interrompue : délai maximal de {timeout} s dépassé (modifiable dans "
-            "les paramètres, onglet « Contexte et code »).",
+            tr("Exécution interrompue : délai maximal de {} s dépassé (modifiable dans les "
+               "paramètres, onglet « Contexte et code »).").format(timeout),
             time.perf_counter() - start)
     except BaseException as exc:  # noqa: BLE001 - y compris SystemExit
         return ExecutionResult(False, stdout.getvalue(), _format_traceback(exc, code),
@@ -397,9 +401,10 @@ def _format_traceback(exc, code=""):
     frames = traceback.extract_tb(exc.__traceback__)
     user_frames = [f for f in frames if f.filename == "<assistant-ia>"]
     source_lines = (code or "").splitlines()
-    lines = ["Traceback (lignes du code exécuté) :"]
+    lines = [tr("Traceback (lignes du code exécuté) :")]
     for frame in user_frames or frames[-3:]:
-        lines.append(f"  ligne {frame.lineno}, dans {frame.name}")
+        lines.append("  " + tr("ligne {line}, dans {name}").format(line=frame.lineno,
+                                                                   name=frame.name))
         if frame.filename == "<assistant-ia>" and 0 < (frame.lineno or 0) <= len(source_lines):
             lines.append("    " + source_lines[frame.lineno - 1].strip())
     lines.append(f"{type(exc).__name__}: {exc}")

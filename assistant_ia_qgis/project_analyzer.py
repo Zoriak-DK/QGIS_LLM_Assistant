@@ -19,14 +19,15 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QCoreApplication
 
+from .i18n import N_, tr
 from .utils import log
 
 GEOMETRY_LABELS = {
-    "point": "point",
-    "line": "ligne",
-    "polygon": "polygone",
-    "no geometry": "sans géométrie",
-    "unknown": "inconnue",
+    "point": N_("point"),
+    "line": N_("ligne"),
+    "polygon": N_("polygone"),
+    "no geometry": N_("sans géométrie"),
+    "unknown": N_("inconnue"),
 }
 
 
@@ -67,9 +68,10 @@ def geometry_category(layer):
     """Catégorie de géométrie en français : point, ligne, polygone..."""
     try:
         label = QgsWkbTypes.geometryDisplayString(layer.geometryType())
-        return GEOMETRY_LABELS.get(str(label).lower(), str(label).lower())
+        key = str(label).lower()
+        return tr(GEOMETRY_LABELS[key]) if key in GEOMETRY_LABELS else key
     except Exception:
-        return "inconnue"
+        return tr("inconnue")
 
 
 def wkb_type_name(layer):
@@ -188,17 +190,17 @@ class ProjectAnalyzer:
         """Obtenir le chemin du fichier du projet."""
         try:
             path = self.project.fileName()
-            return path if path else "Non enregistré"
+            return path if path else tr("Non enregistré")
         except Exception:
-            return "Non enregistré"
+            return tr("Non enregistré")
 
     def _get_project_file_name(self):
         """Obtenir le nom du fichier du projet, sans son dossier."""
         try:
             path = self.project.fileName()
-            return os.path.basename(path) if path else "Non enregistré"
+            return os.path.basename(path) if path else tr("Non enregistré")
         except Exception:
-            return "Non enregistré"
+            return tr("Non enregistré")
 
     def _get_project_crs(self):
         """Obtenir le système de coordonnées de référence du projet."""
@@ -322,8 +324,8 @@ class ProjectAnalyzer:
                 for field in layer.fields()
             ]
             layer_info['selected_count'] = layer.selectedFeatureCount()
-            layer_info['info'] = (f"{layer_info['feature_count']} entités"
-                                  if count is not None else "nombre d'entités inconnu")
+            layer_info['info'] = (tr("{} entités").format(layer_info['feature_count'])
+                                  if count is not None else tr("nombre d'entités inconnu"))
         except Exception as e:
             log(f"Erreur lors de l'analyse de la couche vectorielle {layer.name()}: {e}",
                 "Warning")
@@ -338,7 +340,8 @@ class ProjectAnalyzer:
             with contextlib.suppress(Exception):
                 layer_info['pixel_size'] = (layer.rasterUnitsPerPixelX(),
                                             layer.rasterUnitsPerPixelY())
-            layer_info['info'] = f"{width}x{height} px, {band_count} bande(s)"
+            layer_info['info'] = tr("{width}x{height} px, {bands} bande(s)").format(
+                width=width, height=height, bands=band_count)
         except Exception as e:
             log(f"Erreur lors de l'analyse de la couche raster {layer.name()}: {e}", "Warning")
 

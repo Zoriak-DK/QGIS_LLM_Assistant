@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 from qgis.core import QgsApplication, QgsFeatureRequest, QgsProject, QgsVectorLayer
 
+from .i18n import N_, tr
 from .project_analyzer import (
     clean_text, crs_label, field_type_name, format_extent, geometry_category, layer_kind,
     safe_feature_count, wkb_type_name,
@@ -81,20 +82,20 @@ _EXPRESSION = {"type": "string",
                "description": "Expression QGIS, ex. \"population\" > 1000 AND \"type\" = 'ville'."}
 
 TOOLS = [
-    ToolSpec("list_layers", "Lister les couches",
+    ToolSpec("list_layers", N_("Lister les couches"),
              "Lister les couches du projet QGIS : nom, type, géométrie, SCR, nombre "
              "d'entités et d'entités sélectionnées.", _schema()),
-    ToolSpec("describe_layer", "Décrire une couche",
+    ToolSpec("describe_layer", N_("Décrire une couche"),
              "Décrire une couche : champs et types, SCR, emprise, fournisseur, filtre, "
              "style, nombre d'entités.", _schema({"layer": _LAYER}, ["layer"])),
-    ToolSpec("get_field_statistics", "Statistiques d'un champ",
+    ToolSpec("get_field_statistics", N_("Statistiques d'un champ"),
              "Statistiques d'un champ d'une couche vectorielle : nombre, valeurs nulles, "
              "min, max, moyenne, somme, écart-type (numérique) ou valeurs les plus "
              "fréquentes (texte). Filtre facultatif.",
              _schema({"layer": _LAYER, "field": {"type": "string", "description": "Nom du champ."},
                       "filter": dict(_EXPRESSION, description="Filtre facultatif (expression QGIS).")},
                      ["layer", "field"])),
-    ToolSpec("get_features", "Lire des entités",
+    ToolSpec("get_features", N_("Lire des entités"),
              "Lire quelques entités (attributs, et géométrie WKT abrégée si demandée), "
              "avec un filtre facultatif.",
              _schema({"layer": _LAYER,
@@ -104,36 +105,36 @@ TOOLS = [
                       "limit": {"type": "integer", "description": "Nombre d'entités (1 à 50, 10 par défaut)."},
                       "with_geometry": {"type": "boolean", "description": "Inclure la géométrie WKT."}},
                      ["layer"])),
-    ToolSpec("validate_expression", "Vérifier une expression",
+    ToolSpec("validate_expression", N_("Vérifier une expression"),
              "Vérifier une expression QGIS : syntaxe, champs inconnus, erreurs d'évaluation, "
              "exemples de valeurs et nombre d'entités pour lesquelles elle est vraie. À utiliser "
              "avant de proposer une expression à l'utilisateur.",
              _schema({"expression": _EXPRESSION, "layer": _LAYER}, ["expression"])),
-    ToolSpec("search_algorithms", "Chercher un algorithme",
+    ToolSpec("search_algorithms", N_("Chercher un algorithme"),
              "Chercher des algorithmes de traitement (Processing) par mots-clés en français "
              "ou en anglais ; renvoie leurs identifiants (ex. native:buffer).",
              _schema({"query": {"type": "string", "description": "Mots-clés."},
                       "limit": {"type": "integer", "description": "Nombre maximal de résultats (20 par défaut)."}},
                      ["query"])),
-    ToolSpec("get_algorithm_help", "Aide d'un algorithme",
+    ToolSpec("get_algorithm_help", N_("Aide d'un algorithme"),
              "Paramètres (nom, type, obligatoire, valeur par défaut, options) et sorties d'un "
              "algorithme de traitement. À consulter avant run_algorithm.",
              _schema({"algorithm_id": {"type": "string", "description": "Ex. native:buffer."}},
                      ["algorithm_id"])),
-    ToolSpec("select_features", "Sélectionner des entités",
+    ToolSpec("select_features", N_("Sélectionner des entités"),
              "Sélectionner les entités d'une couche qui vérifient une expression QGIS.",
              _schema({"layer": _LAYER, "expression": _EXPRESSION,
                       "mode": {"type": "string", "enum": ["new", "add", "remove", "intersect"],
                                "description": "Nouvelle sélection (par défaut), ajout, retrait "
                                               "ou intersection."}},
                      ["layer", "expression"]), VIEW),
-    ToolSpec("zoom_to_layer", "Zoomer sur une couche",
+    ToolSpec("zoom_to_layer", N_("Zoomer sur une couche"),
              "Zoomer la carte sur une couche ou sur ses entités sélectionnées.",
              _schema({"layer": _LAYER,
                       "selection_only": {"type": "boolean",
                                          "description": "Zoomer sur la sélection seulement."}},
                      ["layer"]), VIEW),
-    ToolSpec("run_algorithm", "Exécuter un traitement",
+    ToolSpec("run_algorithm", N_("Exécuter un traitement"),
              "Exécuter un algorithme de traitement. Les couches s'indiquent par leur nom ; "
              "les sorties non précisées sont créées en couches temporaires et ajoutées au "
              "projet. Consultez get_algorithm_help pour connaître les paramètres.",
@@ -145,7 +146,7 @@ TOOLS = [
                                        "description": "Ajouter les couches produites au projet "
                                                       "(vrai par défaut)."}},
                      ["algorithm_id", "parameters"]), EDIT),
-    ToolSpec("add_virtual_field", "Ajouter un champ virtuel",
+    ToolSpec("add_virtual_field", N_("Ajouter un champ virtuel"),
              "Ajouter à une couche un champ virtuel calculé par une expression QGIS (les "
              "données sources ne sont pas modifiées).",
              _schema({"layer": _LAYER, "name": {"type": "string", "description": "Nom du champ."},
@@ -154,7 +155,7 @@ TOOLS = [
                                "enum": ["string", "integer", "double", "boolean", "date"],
                                "description": "Type du champ (double par défaut)."}},
                      ["layer", "name", "expression"]), EDIT),
-    ToolSpec("apply_style", "Appliquer un style",
+    ToolSpec("apply_style", N_("Appliquer un style"),
              "Appliquer une symbologie à une couche vectorielle à partir d'une spécification. "
              "Types : single {color}, categorized {field|expression, categories?: [{value, "
              "label, color}], color_ramp}, graduated {field|expression, method: quantile|jenks|"
@@ -166,13 +167,13 @@ TOOLS = [
              _schema({"layer": _LAYER,
                       "style": {"type": "object", "description": "Spécification du style."}},
                      ["layer", "style"]), EDIT),
-    ToolSpec("set_labels", "Étiqueter une couche",
+    ToolSpec("set_labels", N_("Étiqueter une couche"),
              "Activer les étiquettes d'une couche à partir d'une expression QGIS (ou les "
              "désactiver).",
              _schema({"layer": _LAYER, "expression": _EXPRESSION,
                       "enabled": {"type": "boolean", "description": "Faux pour désactiver."}},
                      ["layer"]), EDIT),
-    ToolSpec("undo_style", "Annuler le dernier style",
+    ToolSpec("undo_style", N_("Annuler le dernier style"),
              "Restaurer le style (symbologie et étiquettes) d'une couche tel qu'il était avant "
              "la dernière modification faite par l'assistant.",
              _schema({"layer": _LAYER}, ["layer"]), VIEW),
@@ -188,7 +189,7 @@ def tool_definitions(allow_edit=True):
 
 def tool_label(name):
     tool = TOOLS_BY_NAME.get(name)
-    return tool.label if tool else name
+    return tr(tool.label) if tool else name
 
 
 def describe_call(call):
@@ -206,7 +207,8 @@ def call_risks(call):
     risks = []
     if call.name == "run_algorithm":
         for key, value in _file_outputs(call.arguments or {}):
-            risks.append(f"écriture d'un fichier ({key} = {clean_text(value, 120)})")
+            risks.append(tr("écriture d'un fichier ({key} = {value})").format(
+                key=key, value=clean_text(value, 120)))
     return risks
 
 

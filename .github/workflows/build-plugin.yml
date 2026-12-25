@@ -80,6 +80,7 @@ jobs:
           test -f package/assistant_ia_qgis/metadata.txt
           test -f package/assistant_ia_qgis/__init__.py
           test -f package/assistant_ia_qgis/LICENSE
+          test -f package/assistant_ia_qgis/i18n/qgis_ai_assistant_en.qm
 
       # Artefact téléchargé par l'utilisateur : le ZIP obtenu s'installe directement
       # dans QGIS (Installer depuis un fichier ZIP), sans ZIP emballé dans un autre

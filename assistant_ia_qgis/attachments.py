@@ -18,6 +18,7 @@ import base64
 import os
 import re
 
+from .i18n import tr
 from .prompts import ATTACHMENT_TAG, neutralize_tags
 
 #: Extensions lues comme du texte
@@ -59,10 +60,10 @@ def human_size(size):
     """Taille lisible (octets, Ko, Mo)."""
     size = int(size or 0)
     if size < 1024:
-        return f"{size} o"
+        return tr("{} o").format(size)
     if size < 1024 * 1024:
-        return f"{size / 1024:.0f} Ko"
-    return f"{size / (1024 * 1024):.1f} Mo"
+        return tr("{} Ko").format(f"{size / 1024:.0f}")
+    return tr("{} Mo").format(f"{size / (1024 * 1024):.1f}")
 
 
 def decode_text(raw):
@@ -73,7 +74,8 @@ def decode_text(raw):
         AttachmentError: si le contenu ressemble à un fichier binaire.
     """
     if b"\x00" in raw[:8192]:
-        raise AttachmentError("le fichier semble binaire et ne peut pas être lu comme du texte")
+        raise AttachmentError(tr("le fichier semble binaire et ne peut pas être lu comme du "
+                                 "texte"))
     for encoding in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
@@ -112,7 +114,7 @@ def image_from_qimage(image, name, kind="file"):
     from qgis.PyQt.QtCore import QBuffer, QByteArray, QIODevice, Qt
 
     if image is None or image.isNull():
-        raise AttachmentError("image vide ou illisible")
+        raise AttachmentError(tr("image vide ou illisible"))
     if max(image.width(), image.height()) > MAX_IMAGE_SIDE:
         image = image.scaled(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE,
                              Qt.AspectRatioMode.KeepAspectRatio,
@@ -129,7 +131,7 @@ def image_from_qimage(image, name, kind="file"):
         mime = "image/jpeg"
     buffer.close()
     if not ok or data.isEmpty():
-        raise AttachmentError("impossible d'encoder l'image")
+        raise AttachmentError(tr("impossible d'encoder l'image"))
     return make_image_attachment(name, data.data(), mime, image.width(), image.height(), kind)
 
 
@@ -145,20 +147,21 @@ def _read_image(path):
     reader.setAutoTransform(True)  # Orientation EXIF des photos
     size = reader.size()
     if not size.isValid() or size.isEmpty():
-        raise AttachmentError("image illisible")
+        raise AttachmentError(tr("image illisible"))
     if max(size.width(), size.height()) > MAX_IMAGE_SIDE:
         reader.setScaledSize(size.scaled(QSize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE),
                                          Qt.AspectRatioMode.KeepAspectRatio))
     image = reader.read()
     if image.isNull():
-        raise AttachmentError(f"image illisible ({reader.errorString()})")
+        raise AttachmentError(tr("image illisible ({})").format(reader.errorString()))
     return image
 
 
 def attachment_preview(attachment, max_chars=1500):
     """Aperçu du contenu transmis à l'IA (infobulle des pièces jointes)."""
     if attachment.get("type") != "text":
-        return f"Image envoyée à l'IA : {attachment.get('width')}×{attachment.get('height')} px"
+        return tr("Image envoyée à l'IA : {} × {} px").format(attachment.get("width"),
+                                                               attachment.get("height"))
     text = attachment.get("text") or ""
     if len(text) > max_chars:
         text = text[:max_chars] + "\n…"
@@ -178,15 +181,16 @@ def load_file(path):
     name = safe_name(path)
     extension = os.path.splitext(name)[1].lower()
     if extension not in TEXT_EXTENSIONS and extension not in IMAGE_EXTENSIONS:
-        raise AttachmentError(
-            "format non pris en charge (fichiers texte, CSV, GeoJSON, Python… ou images)")
+        raise AttachmentError(tr(
+            "format non pris en charge (fichiers texte, CSV, GeoJSON, Python… ou images)"))
     try:
         size = os.path.getsize(path)
     except OSError as exc:
-        raise AttachmentError(f"fichier introuvable ({exc.strerror or exc})") from exc
+        raise AttachmentError(tr("fichier introuvable ({})").format(exc.strerror or exc)) \
+            from exc
     if size > MAX_FILE_BYTES:
-        raise AttachmentError(f"fichier trop volumineux ({human_size(size)}, "
-                              f"{human_size(MAX_FILE_BYTES)} au plus)")
+        raise AttachmentError(tr("fichier trop volumineux ({size}, {maximum} au plus)").format(
+            size=human_size(size), maximum=human_size(MAX_FILE_BYTES)))
 
     if extension in IMAGE_EXTENSIONS:
         return image_from_qimage(_read_image(path), name)
@@ -195,14 +199,16 @@ def load_file(path):
         with open(path, "rb") as handle:
             raw = handle.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
-        raise AttachmentError(f"lecture impossible ({exc.strerror or exc})") from exc
+        raise AttachmentError(tr("lecture impossible ({})").format(exc.strerror or exc)) \
+            from exc
     return make_text_attachment(name, decode_text(raw))
 
 
 def attachment_label(attachment):
     """Libellé court d'une pièce jointe (pastille, bulle du message)."""
-    name = attachment.get("name") or "pièce jointe"
+    name = attachment.get("name") or tr("pièce jointe")
     if attachment.get("kind") == "zone":
+        name = tr(name)  # « Zone de la carte », « Image de la zone »
         icon = "🖼" if attachment.get("type") == "image" else "📍"
         return f"{icon} {name}"
     if attachment.get("type") == "image":

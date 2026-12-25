@@ -6,6 +6,8 @@ Ce module ne dépend ni de QGIS ni de Qt.
 
 import re
 
+from .i18n import N_
+
 #: Balises délimitant les données non fiables insérées dans les invites
 CONTEXT_TAG = "contexte_projet"
 OUTPUT_TAG = "sortie_execution"
@@ -128,31 +130,32 @@ def execution_feedback_prompt(code, result_text, success):
 
 def fix_request_prompt():
     """Message envoyé quand l'utilisateur demande une correction après une erreur."""
-    return ("Le code précédent a produit l'erreur ci-dessus. Analyse la cause et propose "
-            "une version corrigée complète du code.")
+    return N_("Le code précédent a produit l'erreur ci-dessus. Analyse la cause et propose "
+              "une version corrigée complète du code.")
 
 
 #: Suggestions d'invites rapides : (libellé, texte, envoyer directement ?)
 QUICK_PROMPTS = [
-    ("Résumer le projet",
-     "Résume mon projet QGIS : couches, SCR, points d'attention éventuels "
-     "(SCR hétérogènes, couches vides, etc.).", True),
-    ("Décrire la couche active",
-     "Décris la couche active : géométrie, champs, nombre d'entités et usages possibles.", True),
-    ("Statistiques de la couche active",
-     "Écris un code PyQGIS qui affiche les statistiques descriptives des champs numériques "
-     "de la couche active (min, max, moyenne, nombre de valeurs nulles).", True),
-    ("Vérifier la qualité des géométries",
-     "Écris un code PyQGIS qui vérifie les géométries invalides ou vides de la couche active "
-     "et affiche un rapport (nombre et identifiants des entités concernées).", True),
-    ("Proposer une symbologie",
-     "Propose une symbologie adaptée à la couche active et fournis le code PyQGIS pour "
-     "l'appliquer.", True),
-    ("Proposer des analyses spatiales",
-     "Quelles analyses spatiales pertinentes puis-je réaliser avec les couches de mon projet ? "
-     "Donne les algorithmes Processing à utiliser.", True),
-    ("Écrire une expression QGIS…",
-     "Écris une expression QGIS qui ", False),
-    ("Expliquer un algorithme…",
-     "Explique le fonctionnement et les paramètres de l'algorithme Processing ", False),
+    (N_("Résumer le projet"),
+     N_("Résume mon projet QGIS : couches, SCR, points d'attention éventuels "
+        "(SCR hétérogènes, couches vides, etc.)."), True),
+    (N_("Décrire la couche active"),
+     N_("Décris la couche active : géométrie, champs, nombre d'entités et usages possibles."),
+     True),
+    (N_("Statistiques de la couche active"),
+     N_("Écris un code PyQGIS qui affiche les statistiques descriptives des champs numériques "
+        "de la couche active (min, max, moyenne, nombre de valeurs nulles)."), True),
+    (N_("Vérifier la qualité des géométries"),
+     N_("Écris un code PyQGIS qui vérifie les géométries invalides ou vides de la couche "
+        "active et affiche un rapport (nombre et identifiants des entités concernées)."), True),
+    (N_("Proposer une symbologie"),
+     N_("Propose une symbologie adaptée à la couche active et fournis le code PyQGIS pour "
+        "l'appliquer."), True),
+    (N_("Proposer des analyses spatiales"),
+     N_("Quelles analyses spatiales pertinentes puis-je réaliser avec les couches de mon "
+        "projet ? Donne les algorithmes Processing à utiliser."), True),
+    (N_("Écrire une expression QGIS…"),
+     N_("Écris une expression QGIS qui "), False),
+    (N_("Expliquer un algorithme…"),
+     N_("Explique le fonctionnement et les paramètres de l'algorithme Processing "), False),
 ]

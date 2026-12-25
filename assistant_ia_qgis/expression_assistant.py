@@ -13,15 +13,16 @@ Ce module ne dépend ni de QGIS ni de Qt.
 import json
 import re
 
+from .i18n import N_
 from .prompts import CONTEXT_TAG, neutralize_tags
 from .styling import StyleSpecError, parse_style_spec
 
 #: Modes : (identifiant, libellé)
 MODES = [
-    ("select", "Sélectionner des entités"),
-    ("field", "Créer un champ calculé (virtuel)"),
-    ("label", "Étiqueter la couche"),
-    ("style", "Symbologie"),
+    ("select", N_("Sélectionner des entités")),
+    ("field", N_("Créer un champ calculé (virtuel)")),
+    ("label", N_("Étiqueter la couche")),
+    ("style", N_("Symbologie")),
 ]
 MODE_LABELS = dict(MODES)
 FIELD_TYPES = ("string", "integer", "double", "boolean", "date")

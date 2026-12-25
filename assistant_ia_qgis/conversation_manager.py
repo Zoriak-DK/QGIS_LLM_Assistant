@@ -18,6 +18,7 @@ from qgis.PyQt.QtCore import QObject, pyqtSignal, QCoreApplication
 
 from .attachments import attachment_label, attachments_prompt, message_images, \
     valid_attachments
+from .i18n import N_, tr
 from .prompts import execution_feedback_prompt
 from .utils import log
 
@@ -230,15 +231,16 @@ class Conversation:
     def to_markdown(self):
         """Exporter la conversation en Markdown lisible."""
         lines = [f"# {self.title}", "",
-                 f"_Créée le {self.created_at.strftime('%d/%m/%Y %H:%M')}_", ""]
+                 "_" + tr("Créée le {}").format(self.created_at.strftime('%d/%m/%Y %H:%M'))
+                 + "_", ""]
         for msg in self.messages:
             if msg.get('format') == 'html':
                 continue  # Messages d'interface (bienvenue, tableaux HTML)
-            author = "Vous" if msg['is_user'] else "Assistant IA"
+            author = tr("Vous") if msg['is_user'] else tr("Assistant IA")
             if msg.get('kind') == 'execution':
-                author = "Exécution du code"
+                author = tr("Exécution du code")
             elif msg.get('kind') in ('info', 'error'):
-                author = "Information" if msg.get('kind') == 'info' else "Erreur"
+                author = tr("Information") if msg.get('kind') == 'info' else tr("Erreur")
             stamp = msg['timestamp'].strftime('%H:%M:%S')
             lines.append(f"### {author} — {stamp}")
             lines.append("")
@@ -246,7 +248,7 @@ class Conversation:
             attachments = valid_attachments(msg.get('meta'))
             if attachments:
                 lines.append("")
-                lines.append("_Pièces jointes : " +
+                lines.append("_" + tr("Pièces jointes :") + " " +
                              " ; ".join(attachment_label(a) for a in attachments) + "_")
             lines.append("")
         return "\n".join(lines)
@@ -352,7 +354,7 @@ class ConversationManager(QObject):
     message_added = pyqtSignal(object, dict)
     conversations_loaded = pyqtSignal(list)
 
-    DEFAULT_TITLE = "Nouvelle conversation"
+    DEFAULT_TITLE = N_("Nouvelle conversation")
 
     def __init__(self, settings=None, storage_dir=None):
         """
@@ -393,7 +395,7 @@ class ConversationManager(QObject):
         if self.current_conversation:
             self.current_conversation.is_active = False
 
-        new_conv = Conversation(title=title or self.tr(self.DEFAULT_TITLE))
+        new_conv = Conversation(title=title or tr(self.DEFAULT_TITLE))
         new_conv.is_active = True
         self.conversations.insert(0, new_conv)
         self.current_conversation = new_conv
@@ -426,7 +428,7 @@ class ConversationManager(QObject):
 
         if len(self.conversations) <= 1:
             conv.clear()
-            conv.title = self.tr(self.DEFAULT_TITLE)
+            conv.title = tr(self.DEFAULT_TITLE)
             self.conversation_updated.emit(conv)
             self._save_conversations()
             return True
@@ -465,7 +467,7 @@ class ConversationManager(QObject):
         self.message_added.emit(conv, message)
 
         # Titre automatique à partir du premier message de l'utilisateur
-        if is_user and kind == "chat" and conv.title == self.tr(self.DEFAULT_TITLE):
+        if is_user and kind == "chat" and conv.title == tr(self.DEFAULT_TITLE):
             title = conv.suggested_title()
             if title:
                 conv.title = title

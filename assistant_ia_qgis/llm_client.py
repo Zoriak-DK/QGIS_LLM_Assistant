@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 
 import requests
 
+from .i18n import N_, tr
 from .security import redact_secrets
 
 
@@ -74,7 +75,7 @@ PROVIDERS = {
         "key_url": "https://openrouter.ai/keys",
     },
     "ollama": {
-        "label": "Ollama (local)",
+        "label": N_("Ollama (local)"),
         "api": "openai",
         "url": "http://localhost:11434/v1",
         "needs_key": False,
@@ -82,7 +83,7 @@ PROVIDERS = {
         "key_url": "",
     },
     "lmstudio": {
-        "label": "LM Studio (local)",
+        "label": N_("LM Studio (local)"),
         "api": "openai",
         "url": "http://localhost:1234/v1",
         "needs_key": False,
@@ -90,7 +91,7 @@ PROVIDERS = {
         "key_url": "",
     },
     "custom": {
-        "label": "Personnalisé (compatible OpenAI)",
+        "label": N_("Personnalisé (compatible OpenAI)"),
         "api": "openai",
         "url": "",
         "needs_key": False,
@@ -211,10 +212,12 @@ class LLMConfig:
 class LLMError(Exception):
     """Erreur lors d'un appel au modèle, avec un message lisible par l'utilisateur."""
 
-    def __init__(self, message, status=None, details=""):
+    def __init__(self, message, status=None, details="", config_error=False):
         super().__init__(message)
         self.status = status
         self.details = details
+        #: Erreur corrigible dans les paramètres (URL, modèle, clé, serveur injoignable)
+        self.config_error = config_error or status in (401, 403, 404)
 
 
 class LLMCancelled(Exception):
@@ -546,7 +549,7 @@ def build_request(config, messages, stream=False, tools=None):
     """
     msgs = normalize_messages(messages)
     if not msgs:
-        raise LLMError("Aucun message à envoyer.")
+        raise LLMError(tr("Aucun message à envoyer."))
 
     base = config.base_url
     headers = {"Content-Type": "application/json"}
@@ -653,7 +656,7 @@ def extract_text(api, data):
     """
     result = extract_result(api, data)
     if not result.text.strip():
-        raise LLMError("La réponse du modèle est vide.")
+        raise LLMError(tr("La réponse du modèle est vide."))
     return result.text
 
 
@@ -668,7 +671,7 @@ def extract_result(api, data):
         LLMError: si la réponse ne contient ni texte ni appel d'outil.
     """
     if not isinstance(data, dict):
-        raise LLMError("Réponse inattendue de l'API.", details=str(data)[:500])
+        raise LLMError(tr("Réponse inattendue de l'API."), details=str(data)[:500])
 
     if api == "anthropic":
         texts = []
@@ -687,12 +690,12 @@ def extract_result(api, data):
         if stop_reason == "refusal" and not text:
             details = data.get("stop_details") or {}
             explanation = details.get("explanation") if isinstance(details, dict) else ""
-            raise LLMError("Le modèle a refusé de répondre à cette demande."
+            raise LLMError(tr("Le modèle a refusé de répondre à cette demande.")
                            + (f" ({explanation})" if explanation else ""))
         if stop_reason == "max_tokens":
-            text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+            text += "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
         if not text.strip() and not calls:
-            raise LLMError("La réponse du modèle est vide.", details=json.dumps(data)[:500])
+            raise LLMError(tr("La réponse du modèle est vide."), details=json.dumps(data)[:500])
         return ChatResult(text, calls)
 
     if api == "google":
@@ -701,8 +704,8 @@ def extract_result(api, data):
         if not candidates:
             reason = feedback.get("blockReason")
             if reason:
-                raise LLMError(f"La demande a été bloquée par Gemini ({reason}).")
-            raise LLMError("La réponse du modèle est vide.", details=json.dumps(data)[:500])
+                raise LLMError(tr("La demande a été bloquée par Gemini ({}).").format(reason))
+            raise LLMError(tr("La réponse du modèle est vide."), details=json.dumps(data)[:500])
         candidate = candidates[0]
         parts = (candidate.get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
@@ -712,16 +715,17 @@ def extract_result(api, data):
             if call is not None:
                 calls.append(call)
         if candidate.get("finishReason") == "MAX_TOKENS":
-            text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+            text += "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
         if not text.strip() and not calls:
             reason = candidate.get("finishReason", "")
-            raise LLMError(f"La réponse du modèle est vide ({reason}).".replace(" ()", ""))
+            raise LLMError(tr("La réponse du modèle est vide ({}).").format(reason)
+                           .replace(" ()", ""))
         return ChatResult(text, calls)
 
     # Format OpenAI
     choices = data.get("choices") or []
     if not choices:
-        raise LLMError("La réponse du modèle est vide.", details=json.dumps(data)[:500])
+        raise LLMError(tr("La réponse du modèle est vide."), details=json.dumps(data)[:500])
     choice = choices[0]
     message = choice.get("message") or {}
     content = message.get("content")
@@ -739,11 +743,11 @@ def extract_result(api, data):
         calls.append(ToolCall(id=str(item.get("id") or _local_id(len(calls))),
                               name=function["name"], arguments=arguments, error=error))
     if not text and not calls and message.get("refusal"):
-        raise LLMError(f"Le modèle a refusé de répondre : {message['refusal']}")
+        raise LLMError(tr("Le modèle a refusé de répondre : {}").format(message['refusal']))
     if choice.get("finish_reason") == "length":
-        text += "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+        text += "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
     if not text.strip() and not calls:
-        raise LLMError("La réponse du modèle est vide.")
+        raise LLMError(tr("La réponse du modèle est vide."))
     return ChatResult(text, calls)
 
 
@@ -857,7 +861,7 @@ def iter_stream_events(api, lines):
             continue
 
         if "error" in event and event.get("type") in (None, "error"):
-            raise LLMError(_error_text(event) or "Erreur pendant le streaming.")
+            raise LLMError(_error_text(event) or tr("Erreur pendant le streaming."))
 
         if api == "anthropic":
             event_type = event.get("type")
@@ -885,7 +889,7 @@ def iter_stream_events(api, lines):
             elif event_type == "message_delta":
                 stop = (event.get("delta") or {}).get("stop_reason")
                 if stop == "max_tokens":
-                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
                 elif stop == "refusal":
                     yield "text", "\n\n_[Le modèle a refusé de poursuivre cette réponse.]_"
             elif event_type == "message_stop":
@@ -902,7 +906,7 @@ def iter_stream_events(api, lines):
                         emitted += 1
                         yield "tool_call", call
                 if candidate.get("finishReason") == "MAX_TOKENS":
-                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
 
         else:
             for choice in event.get("choices") or []:
@@ -927,7 +931,7 @@ def iter_stream_events(api, lines):
                     elif arguments:
                         entry["arguments"] += arguments
                 if choice.get("finish_reason") == "length":
-                    yield "text", "\n\n_[Réponse tronquée : limite de tokens atteinte.]_"
+                    yield "text", "\n\n_[" + tr("Réponse tronquée : limite de tokens atteinte.") + "]_"
 
     for call in flush_openai():
         yield "tool_call", call
@@ -1002,19 +1006,20 @@ def describe_http_error(response, secrets=()):
     detail = redact_secrets(detail, secrets)
 
     hints = {
-        400: "Requête refusée par l'API",
-        401: "Clé API invalide ou manquante",
-        403: "Accès refusé (vérifiez les droits de votre clé API)",
-        404: "Point de terminaison ou modèle introuvable (vérifiez l'URL et le nom du modèle)",
-        408: "Délai dépassé côté serveur",
-        413: "Requête trop volumineuse (réduisez l'historique ou le contexte)",
-        429: "Limite de débit ou quota atteint, réessayez plus tard",
-        500: "Erreur interne du fournisseur",
-        502: "Passerelle du fournisseur indisponible",
-        503: "Service du fournisseur temporairement indisponible",
-        529: "Fournisseur surchargé, réessayez plus tard",
+        400: N_("Requête refusée par l'API"),
+        401: N_("Clé API invalide ou manquante"),
+        403: N_("Accès refusé (vérifiez les droits de votre clé API)"),
+        404: N_("Point de terminaison ou modèle introuvable (vérifiez l'URL et le nom du "
+                "modèle)"),
+        408: N_("Délai dépassé côté serveur"),
+        413: N_("Requête trop volumineuse (réduisez l'historique ou le contexte)"),
+        429: N_("Limite de débit ou quota atteint, réessayez plus tard"),
+        500: N_("Erreur interne du fournisseur"),
+        502: N_("Passerelle du fournisseur indisponible"),
+        503: N_("Service du fournisseur temporairement indisponible"),
+        529: N_("Fournisseur surchargé, réessayez plus tard"),
     }
-    message = hints.get(status, f"Erreur HTTP {status}")
+    message = tr(hints[status]) if status in hints else tr("Erreur HTTP {}").format(status)
     if detail:
         message = f"{message} : {detail}"
     return LLMError(f"{message} (HTTP {status})", status=status, details=detail)
@@ -1041,18 +1046,18 @@ def _adjust_for_rejected_parameter(config, error):
 def check_transport(config):
     """Refuser d'envoyer une clé API en clair (HTTP) vers un serveur non local."""
     if config.api_key and is_insecure_url(config.base_url):
-        raise LLMError(
+        raise LLMError(tr(
             "Par sécurité, la clé API n'est pas envoyée en clair (http://) à un serveur "
-            "distant. Utilisez une URL en https://.")
+            "distant. Utilisez une URL en https://."))
 
 
 def _redirect_error(response):
     """Erreur pour une redirection HTTP (jamais suivie, pour ne pas divulguer la clé)."""
     location = (getattr(response, "headers", None) or {}).get("Location", "")
     return LLMError(
-        f"L'API a répondu par une redirection (HTTP {response.status_code}) vers "
-        f"« {location or '?'} ». Par sécurité, les redirections ne sont pas suivies : "
-        "corrigez l'URL de l'API dans les paramètres.",
+        tr("L'API a répondu par une redirection (HTTP {status}) vers « {location} ». Par "
+           "sécurité, les redirections ne sont pas suivies : corrigez l'URL de l'API dans "
+           "les paramètres.").format(status=response.status_code, location=location or "?"),
         status=response.status_code)
 
 
@@ -1071,15 +1076,15 @@ class LLMClient:
         """Vérifier que la configuration est utilisable."""
         cfg = self.config
         if not cfg.base_url:
-            raise LLMError("L'URL de l'API n'est pas configurée. "
-                           "Ouvrez les paramètres de l'Assistant IA.")
+            raise LLMError(tr("L'URL de l'API n'est pas configurée. "
+                              "Ouvrez les paramètres de l'Assistant IA."), config_error=True)
         if not cfg.model:
-            raise LLMError("Aucun modèle n'est sélectionné. "
-                           "Ouvrez les paramètres de l'Assistant IA.")
+            raise LLMError(tr("Aucun modèle n'est sélectionné. "
+                              "Ouvrez les paramètres de l'Assistant IA."), config_error=True)
         needs_key = PROVIDERS.get(cfg.provider, PROVIDERS["custom"])["needs_key"]
         if needs_key and not cfg.api_key:
-            raise LLMError("La clé API n'est pas configurée. "
-                           "Ouvrez les paramètres de l'Assistant IA.")
+            raise LLMError(tr("La clé API n'est pas configurée. "
+                              "Ouvrez les paramètres de l'Assistant IA."), config_error=True)
         check_transport(cfg)
 
     def chat(self, messages, stream=False, on_delta=None, should_cancel=None):
@@ -1101,7 +1106,7 @@ class LLMClient:
         result = self.chat_turn(messages, stream=stream, on_delta=on_delta,
                                 should_cancel=should_cancel)
         if not result.text.strip():
-            raise LLMError("La réponse du modèle est vide.")
+            raise LLMError(tr("La réponse du modèle est vide."))
         return result.text
 
     def chat_turn(self, messages, tools=None, stream=False, on_delta=None,
@@ -1164,18 +1169,20 @@ class LLMClient:
             )
         except requests.exceptions.Timeout:
             raise LLMError(
-                f"Délai d'attente dépassé ({config.timeout} s). Augmentez le délai "
-                "dans les paramètres ou réessayez.", status=-1)
+                tr("Délai d'attente dépassé ({} s). Augmentez le délai dans les paramètres "
+                   "ou réessayez.").format(config.timeout), status=-1)
         except requests.exceptions.SSLError as exc:
-            raise LLMError("Erreur SSL lors de la connexion à l'API : "
-                           + redact_secrets(exc, (config.api_key,)))
+            raise LLMError(tr("Erreur SSL lors de la connexion à l'API : {}").format(
+                redact_secrets(exc, (config.api_key,))))
         except requests.exceptions.ConnectionError as exc:
             raise LLMError(
-                f"Impossible de joindre {config.base_url}. Vérifiez l'URL, votre "
-                f"connexion Internet ou le serveur local. ({exc.__class__.__name__})",
-                status=-1)
+                tr("Impossible de joindre {url}. Vérifiez l'URL, votre connexion Internet ou "
+                   "le serveur local. ({error})").format(url=config.base_url,
+                                                        error=exc.__class__.__name__),
+                status=-1, config_error=True)
         except requests.exceptions.RequestException as exc:
-            raise LLMError("La requête a échoué : " + redact_secrets(exc, (config.api_key,)))
+            raise LLMError(tr("La requête a échoué : {}").format(
+                redact_secrets(exc, (config.api_key,))))
 
         secrets = (config.api_key,)
         with response:
@@ -1188,16 +1195,17 @@ class LLMClient:
                 try:
                     raw = _read_limited(response, MAX_RESPONSE_BYTES)
                 except _ResponseTooLarge:
-                    raise LLMError("La réponse de l'API dépasse la taille maximale autorisée "
-                                   f"({MAX_RESPONSE_BYTES // (1024 * 1024)} Mo).")
+                    raise LLMError(tr("La réponse de l'API dépasse la taille maximale "
+                                      "autorisée ({} Mo).").format(
+                                          MAX_RESPONSE_BYTES // (1024 * 1024)))
                 except requests.exceptions.RequestException as exc:
-                    raise LLMError("La lecture de la réponse a échoué : "
-                                   + redact_secrets(exc, secrets), status=-1)
+                    raise LLMError(tr("La lecture de la réponse a échoué : {}").format(
+                        redact_secrets(exc, secrets)), status=-1)
                 text = raw.decode("utf-8", errors="replace")
                 try:
                     data = json.loads(text)
                 except ValueError:
-                    raise LLMError("Réponse JSON invalide de l'API.",
+                    raise LLMError(tr("Réponse JSON invalide de l'API."),
                                    details=redact_secrets(text[:500], secrets))
                 return extract_result(config.api, data)
 
@@ -1216,16 +1224,17 @@ class LLMClient:
                             on_delta(piece)
             except _ResponseTooLarge:
                 if not chunks:
-                    raise LLMError("La réponse de l'API dépasse la taille maximale autorisée.")
-                chunks.append("\n\n_[Réponse tronquée : taille maximale atteinte.]_")
+                    raise LLMError(tr("La réponse de l'API dépasse la taille maximale "
+                                      "autorisée."))
+                chunks.append("\n\n_[" + tr("Réponse tronquée : taille maximale atteinte.") + "]_")
             except requests.exceptions.RequestException as exc:
                 if not chunks:
-                    raise LLMError("Le flux de réponse a été interrompu : "
-                                   + redact_secrets(exc, secrets), status=-1)
-                chunks.append("\n\n_[Flux interrompu : réponse incomplète.]_")
+                    raise LLMError(tr("Le flux de réponse a été interrompu : {}").format(
+                        redact_secrets(exc, secrets)), status=-1)
+                chunks.append("\n\n_[" + tr("Flux interrompu : réponse incomplète.") + "]_")
             text = "".join(chunks).strip()
             if not text and not calls:
-                raise LLMError("La réponse du modèle est vide.")
+                raise LLMError(tr("La réponse du modèle est vide."))
             return ChatResult(text, calls)
 
     def list_models(self):
@@ -1237,7 +1246,7 @@ class LLMClient:
         """
         cfg = self.config
         if not cfg.base_url:
-            raise LLMError("L'URL de l'API n'est pas configurée.")
+            raise LLMError(tr("L'URL de l'API n'est pas configurée."), config_error=True)
         check_transport(cfg)
         headers = dict(cfg.extra_headers or {})
         params = {}
@@ -1258,8 +1267,8 @@ class LLMClient:
                                         params=params, timeout=min(30, cfg.timeout),
                                         allow_redirects=False)
         except requests.exceptions.RequestException as exc:
-            raise LLMError("Impossible de récupérer la liste des modèles : "
-                           + redact_secrets(exc, (cfg.api_key,)))
+            raise LLMError(tr("Impossible de récupérer la liste des modèles : {}").format(
+                redact_secrets(exc, (cfg.api_key,))))
         with response:
             if 300 <= response.status_code < 400:
                 raise _redirect_error(response)
@@ -1269,9 +1278,10 @@ class LLMClient:
                 data = json.loads(_read_limited(response, MAX_RESPONSE_BYTES)
                                   .decode("utf-8", errors="replace"))
             except _ResponseTooLarge:
-                raise LLMError("La liste des modèles dépasse la taille maximale autorisée.")
+                raise LLMError(tr("La liste des modèles dépasse la taille maximale "
+                                  "autorisée."))
             except ValueError:
-                raise LLMError("Réponse JSON invalide lors du listage des modèles.")
+                raise LLMError(tr("Réponse JSON invalide lors du listage des modèles."))
         return parse_model_list(cfg.api, data)
 
 

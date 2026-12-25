@@ -153,7 +153,7 @@ def test_text_only_requests_are_unchanged():
 def test_preview_shows_what_is_sent():
     from assistant_ia_qgis.attachments import attachment_preview
     assert attachment_preview(make_text_attachment("a.txt", "x" * 2000)).endswith("…")
-    assert "10×10" in attachment_preview(image())
+    assert "10 × 10" in attachment_preview(image())
 
 
 # -- Zone de la carte ---------------------------------------------------------------

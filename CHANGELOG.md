@@ -2,6 +2,17 @@
 
 Toutes les modifications notables du plugin Assistant IA QGIS seront documentées dans ce fichier.
 
+## [1.4.0] - 2026-12-25
+
+### Ajouté
+- **Interface en anglais** : le plugin suit la langue de QGIS, en français si QGIS est en français, en anglais pour toutes les autres langues. Sont traduits les menus, boutons, infobulles, paramètres, l'assistant d'expressions, les messages d'erreur (fournisseurs d'IA, pièces jointes, exécution de code), les suggestions et l'export Markdown (423 textes, fichier `i18n/qgis_ai_assistant_en.ts`).
+- Les suggestions sont envoyées dans la langue de l'interface ; l'IA répond dans la langue de vos messages.
+- Script `scripts/i18n_update.py` pour extraire les textes, mettre à jour le fichier de traduction et le compiler ; des tests vérifient que tout est traduit et que le `.qm` est à jour.
+
+### Modifié
+- La langue est lue avec `QgsApplication.locale()` (langue réellement utilisée par QGIS).
+- Le bouton « Paramètres » proposé après une erreur ne dépend plus du texte (français) du message d'erreur.
+
 ## [1.3.0] - 2026-12-25
 
 ### Ajouté
